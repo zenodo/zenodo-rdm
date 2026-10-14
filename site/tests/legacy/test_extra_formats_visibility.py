@@ -127,12 +127,10 @@ def test_anonymous_formats_put_does_not_reveal_draft(client, deposit_url, object
         return res.status_code, res.json
 
     public = put(objects["public"])
-    assert public == put(objects["public_with_draft"])
-    assert public[0] in (401, 403)
-
-    unpublished = put(objects["unpublished"])
-    assert unpublished == put(MISSING)
-    assert unpublished[0] == 404
+    assert public[0] == 401
+    assert put(objects["public_with_draft"]) == public
+    assert put(objects["unpublished"]) == public
+    assert put(MISSING) == public
 
 
 def test_other_user_formats_visibility(client, formats_base_url, objects, test_user):
