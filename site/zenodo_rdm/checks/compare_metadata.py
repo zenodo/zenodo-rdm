@@ -186,7 +186,7 @@ class MetadataComparisonCheck(Check):
 
         try:
             status, result = run_compare_metadata_workflow(
-                pid_value, file_key, current_metadata
+                pid_value, file_key, current_metadata, checksum=self._get_file_checksum(record)
             )
         except (RuntimeError, requests.ConnectionError, requests.HTTPError):
             msg = _("Metadata comparison service unavailable.")

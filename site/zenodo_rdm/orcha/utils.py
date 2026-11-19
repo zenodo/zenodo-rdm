@@ -98,7 +98,7 @@ def run_funding_relevance_workflow(metadata, award_description, rule=""):
     return result
 
 
-def run_compare_metadata_workflow(pid_value, file_key, metadata):
+def run_compare_metadata_workflow(pid_value, file_key, metadata, checksum):
     """Run the compare_metadata LLM workflow, returning the result dict or {} on timeout."""
     client, token = _get_orcha_client_token()
     file_url = _file_download_url(
@@ -109,6 +109,7 @@ def run_compare_metadata_workflow(pid_value, file_key, metadata):
         "params": {
             "url": file_url,
             "metadata": metadata,
+            "checksum": checksum,
         },
     }
     response = _trigger_workflow(client, token, payload)

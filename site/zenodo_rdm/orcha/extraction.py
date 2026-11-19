@@ -103,15 +103,23 @@ def _record_file(pid_value, key=None, identity=None):
 
     return record, file_key, record.files[file_key]
 
+def _file_checksum(record_file):
+    """Return the checksum of a record file, or None if not yet available."""
+    object_version = record_file.object_version
+    if not object_version or not object_version.file:
+        return None
+    return object_version.file.checksum
 
-def _file_download_url(pid_value, orcha, key=None, identity=None):
-    """Create a signed URL that ORCHA can use to download a draft file."""
+def _authorize_file_access(pid_value, key=None, identity=None):
+    """Resolve a draft file and ensure the identity may manage the record."""
     identity = identity if identity is not None else g.identity
-
-    draft, file_key, _ = _record_file(pid_value, key=key, identity=identity)
+    draft, file_key, record_file = _record_file(pid_value, key=key, identity=identity)
     service = current_rdm_records.records_service
     service.require_permission(identity, "manage", record=draft)
+    return draft, file_key, record_file
 
+def _signed_download_url(pid_value, orcha, file_key):
+    """Build a signed URL for an already-authorized file key."""
     return invenio_url_for(
         "orcha.download_orcha_file",
         pid_value=pid_value,
@@ -119,6 +127,10 @@ def _file_download_url(pid_value, orcha, key=None, identity=None):
         token=_file_download_token(orcha, pid_value, file_key),
     )
 
+def _file_download_url(pid_value, orcha, key=None, identity=None):
+    """Create a signed URL that ORCHA can use to download a draft file."""
+    _, file_key, _ = _authorize_file_access(pid_value, key=key, identity=identity)
+    return _signed_download_url(pid_value, orcha, file_key)
 
 def _workflow_token(client, workflow_id=None, expiry=timedelta(minutes=30)):
     """Create a token for an ORCHA workflow, or None when ORCHA has auth off."""
@@ -339,10 +351,14 @@ class OrchaResource(ErrorHandlersMixin, Resource):
         file_key = resource_requestctx.data["file_key"]
 
         try:
+            _, file_key, record_file = _authorize_file_access(pid_value, key=file_key)
             payload = {
                 "workflow_type": "extract_metadata",
                 "user_id": str(g.identity.id),
-                "params": {"url": _file_download_url(pid_value, orcha, key=file_key)},
+                "params": {
+                    "url": _signed_download_url(pid_value, orcha, file_key),
+                    "checksum": _file_checksum(record_file),
+                },
             }
             response = orcha.trigger_workflow(payload, _workflow_token(orcha))
             workflow_id = response["public_id"]
