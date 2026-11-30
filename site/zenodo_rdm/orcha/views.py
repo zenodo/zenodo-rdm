@@ -6,14 +6,19 @@ from flask import (
     Blueprint,
     abort,
     current_app,
+    g,
     render_template,
     request,
 )
 from flask.views import MethodView
 from flask_login import current_user, login_required
+from invenio_communities.generators import CommunityRoleNeed
 
 # Testing `invenio roles create orcha-waitlist`
 WAITLIST_ROLE_NAME = "orcha-waitlist"
+
+# Community roles allowed to see the baner.
+WAITLIST_ALLOWED_COMMUNITY_ROLES = frozenset({"owner", "manager", "curator"})
 
 # Long-lived browser cookie to stop showing the banner, survives logout
 DISMISS_COOKIE = "dismissed_orcha-waitlist-2026"
@@ -36,6 +41,18 @@ def _is_eu_project(community_ui) -> bool:
     return parent.get("slug") == EU_COMMUNITY_SLUG
 
 
+def _has_allowed_waitlist_community_role(community_ui) -> bool:
+    """Check if the user is owner, manager or curator of the community."""
+    community_id = (community_ui or {}).get("id")
+    if not community_id:
+        return False
+    allowed_needs = {
+        CommunityRoleNeed(str(community_id), role)
+        for role in WAITLIST_ALLOWED_COMMUNITY_ROLES
+    }
+    return not allowed_needs.isdisjoint(g.identity.provides)
+
+
 def show_orcha_waitlist_banner(community_ui=None, require_community_param=False):
     """Check if the waitlist banner should be shown for the given community.
 
@@ -50,6 +67,7 @@ def show_orcha_waitlist_banner(community_ui=None, require_community_param=False)
         and not current_user.has_role(WAITLIST_ROLE_NAME)
         and request.cookies.get(DISMISS_COOKIE) != "1"
         and _is_eu_project(community_ui)
+        and _has_allowed_waitlist_community_role(community_ui)
     )
 
 
