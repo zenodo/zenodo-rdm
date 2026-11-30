@@ -17,7 +17,7 @@
 {%- block javascript %}
 {{ super() }}
 {{ webpack['invenio-communities-header.js'] }}
-{%- if active_community_header_menu_item == 'requests' and show_orcha_waitlist_banner(community_ui) %}
+{%- if show_orcha_waitlist_banner(community_ui) %}
 {{ webpack['zenodo-rdm-orcha-waitlist-banner.js'] }}
 {%- endif %}
 {%- endblock javascript %}
@@ -25,7 +25,7 @@
 {%- block page_body %}
   {% set community_menu_active = True %}
   {% include "invenio_communities/details/header.html" %}
-  {%- if active_community_header_menu_item == 'requests' %}
+  {%- if show_orcha_waitlist_banner(community_ui) %}
     {% from "zenodo_rdm/macros/orcha_waitlist_banner.html" import orcha_waitlist_banner with context %}
     {{ orcha_waitlist_banner(community_ui) }}
   {%- endif %}

@@ -6,6 +6,7 @@ from flask import (
     Blueprint,
     abort,
     current_app,
+    g,
     render_template,
     request,
 )
@@ -14,6 +15,9 @@ from flask_login import current_user, login_required
 
 # Testing `invenio roles create orcha-waitlist`
 WAITLIST_ROLE_NAME = "orcha-waitlist"
+
+# Community roles allowed to see the banner (can actually use the feature).
+PRIVILEGED_COMMUNITY_ROLES = frozenset({"owner", "manager", "curator"})
 
 # Long-lived browser cookie to stop showing the banner, survives logout
 DISMISS_COOKIE = "dismissed_orcha-waitlist-2026"
@@ -36,6 +40,36 @@ def _is_eu_project(community_ui) -> bool:
     return parent.get("slug") == EU_COMMUNITY_SLUG
 
 
+def _has_privileged_community_role(community_ui) -> bool:
+    """Check if the user is owner, manager or curator of the community."""
+    community_id = (community_ui or {}).get("id")
+    if not community_id:
+        return False
+    community_id = str(community_id)
+    identity = getattr(g, "identity", None)
+    provides = getattr(identity, "provides", set()) or set()
+    for need in provides:
+        if (
+            getattr(need, "method", None) == "community"
+            and str(getattr(need, "value", "")) == community_id
+            and getattr(need, "role", None) in PRIVILEGED_COMMUNITY_ROLES
+        ):
+            return True
+    try:
+        if identity is None or getattr(identity, "id", None) is None:
+            return False
+        from invenio_communities.members.records.api import Member
+
+        for comm_id, role in Member.get_memberships(identity):
+            if str(comm_id) == community_id and role in PRIVILEGED_COMMUNITY_ROLES:
+                return True
+    except Exception:
+        current_app.logger.exception(
+            "Failed fallback community role check for %s", community_id
+        )
+    return False
+
+
 def show_orcha_waitlist_banner(community_ui=None, require_community_param=False):
     """Check if the waitlist banner should be shown for the given community.
 
@@ -50,6 +84,7 @@ def show_orcha_waitlist_banner(community_ui=None, require_community_param=False)
         and not current_user.has_role(WAITLIST_ROLE_NAME)
         and request.cookies.get(DISMISS_COOKIE) != "1"
         and _is_eu_project(community_ui)
+        and _has_privileged_community_role(community_ui)
     )
 
 
