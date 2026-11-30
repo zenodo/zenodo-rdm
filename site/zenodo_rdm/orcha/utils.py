@@ -5,7 +5,7 @@ import time
 
 import requests
 from flask import current_app
-from invenio_app_rdm.orcha.views import _orcha_client, _workflow_token
+from .extraction import _orcha_client, _workflow_token
 
 FUNDING_CHECK_INSTRUCTIONS = """
     Given a record's title and description, and an EU grant's official description,
