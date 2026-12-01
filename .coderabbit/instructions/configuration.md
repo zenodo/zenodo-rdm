@@ -1,6 +1,6 @@
 ---
 id: configuration-and-deployment
-name: Instance configuration, dependencies and deployment
+name: Instance config, dependencies and deployment
 paths:
   - "invenio.cfg"
   - "site/zenodo_rdm/config.py"
