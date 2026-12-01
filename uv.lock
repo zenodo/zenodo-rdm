@@ -1523,7 +1523,8 @@ wheels = [
 
 [[package]]
 name = "invenio-app-rdm"
-source = { editable = "../invenio-app-rdm" }
+version = "15.0.0b10.dev0"
+source = { git = "https://github.com/olivergeneser/invenio-app-rdm?branch=feature%2Forcha#6fbfe148c5539a5037d15328435d374df7b0055d" }
 dependencies = [
     { name = "cairosvg" },
     { name = "invenio-access" },
@@ -1572,58 +1573,6 @@ opensearch2 = [
 profiler = [
     { name = "flask-multiprofiler" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "cairosvg", specifier = ">=2.5.2,<3.0.0" },
-    { name = "flask-multiprofiler", marker = "extra == 'profiler'", specifier = ">=0.1.0" },
-    { name = "invenio-access", specifier = ">=7.0.0,<8.0.0" },
-    { name = "invenio-accounts", specifier = ">=10.0.0,<11.0.0" },
-    { name = "invenio-administration", specifier = ">=8.0.0,<9.0.0" },
-    { name = "invenio-app", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-assets", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-audit-logs", specifier = ">=5.0.0,<6.0.0" },
-    { name = "invenio-banners", specifier = ">=9.0.0,<10.0.0" },
-    { name = "invenio-base", specifier = ">=2.1.0,<3.0.0" },
-    { name = "invenio-cache", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-celery", specifier = ">=2.0.0,<3.0.0" },
-    { name = "invenio-collections", specifier = ">=11.0.0,<12.0.0" },
-    { name = "invenio-communities", specifier = ">=30.0.0,<31.0.0" },
-    { name = "invenio-config", specifier = ">=1.0.3,<2.0.0" },
-    { name = "invenio-db", extras = ["mysql", "postgresql"], specifier = ">=2.2.0,<3.0.0" },
-    { name = "invenio-files-rest", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-formatter", specifier = ">=5.0.0,<6.0.0" },
-    { name = "invenio-i18n", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-indexer", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-jsonschemas", specifier = ">=2.0.0,<3.0.0" },
-    { name = "invenio-logging", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-mail", specifier = ">=2.0.0,<3.0.0" },
-    { name = "invenio-oaiserver", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-oauth2server", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-oauthclient", specifier = ">=9.0.0,<10.0.0" },
-    { name = "invenio-pages", specifier = ">=11.0.0,<12.0.0" },
-    { name = "invenio-pidstore", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-previewer", specifier = ">=7.0.0,<8.0.0" },
-    { name = "invenio-rdm-records", specifier = ">=38.0.0,<39.0.0" },
-    { name = "invenio-records", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-records-files", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-records-rest", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-records-ui", specifier = ">=5.0.0,<6.0.0" },
-    { name = "invenio-rest", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-s3", marker = "extra == 's3'", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-saml", marker = "extra == 'saml'", specifier = ">=5.0.0,<6.0.0" },
-    { name = "invenio-search", extras = ["elasticsearch7"], marker = "extra == 'elasticsearch7'", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-search", extras = ["opensearch1"], marker = "extra == 'opensearch1'", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-search", extras = ["opensearch2"], marker = "extra == 'opensearch2'", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-search-ui", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-sitemap", specifier = ">=0.1.0,<2.0.0" },
-    { name = "invenio-theme", specifier = ">=5.0.0,<6.0.0" },
-    { name = "invenio-userprofiles", specifier = ">=7.0.0,<8.0.0" },
-    { name = "pytest-black", marker = "extra == 'tests'", specifier = ">=0.6.0" },
-    { name = "pytest-invenio", marker = "extra == 'tests'", specifier = ">=4.0.0,<5.0.0" },
-    { name = "time-machine", marker = "extra == 'tests'", specifier = ">=2.12.0,<3.0.0" },
-]
-provides-extras = ["elasticsearch7", "opensearch1", "opensearch2", "profiler", "s3", "saml", "tests"]
 
 [[package]]
 name = "invenio-assets"
@@ -2171,7 +2120,8 @@ wheels = [
 
 [[package]]
 name = "invenio-records-resources"
-source = { editable = "../invenio-records-resources" }
+version = "11.2.0"
+source = { git = "https://github.com/inveniosoftware/invenio-records-resources?branch=fix-read-many#e4a7281c11cfcff234508ac5828f8dbc5b11301c" }
 dependencies = [
     { name = "babel-edtf" },
     { name = "flask-resources" },
@@ -2193,40 +2143,6 @@ dependencies = [
     { name = "xmltodict" },
     { name = "zipstream-ng" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "babel-edtf", specifier = ">=1.1.0" },
-    { name = "flask-resources", specifier = ">=1.0.0,<2.0.0" },
-    { name = "invenio-accounts", specifier = ">=10.0.0,<11.0.0" },
-    { name = "invenio-app", marker = "extra == 'tests'", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-base", specifier = ">=2.4.0,<3.0.0" },
-    { name = "invenio-db", specifier = ">=2.2.0,<3.0.0" },
-    { name = "invenio-db", extras = ["mysql", "postgresql", "versioning"], marker = "extra == 'tests'", specifier = ">=2.2.0,<3.0.0" },
-    { name = "invenio-files-rest", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-i18n", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-indexer", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-jsonschemas", specifier = ">=2.0.0,<3.0.0" },
-    { name = "invenio-pidstore", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-records", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-records-permissions", specifier = ">=4.0.0,<5.0.0" },
-    { name = "invenio-s3", marker = "extra == 'tests'", specifier = ">=6.0.0,<7.0.0" },
-    { name = "invenio-search", extras = ["elasticsearch7"], marker = "extra == 'elasticsearch7'", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-search", extras = ["opensearch1"], marker = "extra == 'opensearch1'", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-search", extras = ["opensearch2"], marker = "extra == 'opensearch2'", specifier = ">=3.0.0,<4.0.0" },
-    { name = "invenio-stats", specifier = ">=7.0.0,<8.0.0" },
-    { name = "luqum", specifier = ">=0.11.0" },
-    { name = "marshmallow-utils", specifier = ">=0.15.0,<1.0.0" },
-    { name = "pytest-black", marker = "extra == 'tests'", specifier = ">=0.6.0" },
-    { name = "pytest-invenio", marker = "extra == 'tests'", specifier = ">=4.0.0,<5.0.0" },
-    { name = "pytest-mock", marker = "extra == 'tests'", specifier = ">=1.6.0" },
-    { name = "sphinx", marker = "extra == 'tests'", specifier = ">=5,<9" },
-    { name = "uritemplate", specifier = ">=3.0.1" },
-    { name = "wand", specifier = ">=0.6.6,<0.7.0" },
-    { name = "xmltodict", specifier = "~=0.12.0" },
-    { name = "zipstream-ng", specifier = ">=1.3.4" },
-]
-provides-extras = ["elasticsearch7", "opensearch1", "opensearch2", "tests"]
 
 [[package]]
 name = "invenio-records-rest"
@@ -3435,15 +3351,6 @@ wheels = [
 ]
 
 [[package]]
-name = "pkgconfig"
-version = "1.6.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/52/fd/0adde075cd3bfecd557bc7d757e00e231d34d8a6edb4c8d1642759254c21/pkgconfig-1.6.0.tar.gz", hash = "sha256:4a5a6631ce937fafac457104a40d558785a658bbdca5c49b6295bc3fd651907f", size = 5691, upload-time = "2026-03-06T11:26:01.194Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/75/6f/f7ec07fba48f07c555cc4099481df644fbbc12067879072c17ac229f6556/pkgconfig-1.6.0-py3-none-any.whl", hash = "sha256:98e71754855e9563838d952a160eb577edabb57782e49853edb5381927e6bea1", size = 7086, upload-time = "2026-03-06T11:26:07.688Z" },
-]
-
-[[package]]
 name = "platformdirs"
 version = "4.14.9"
 source = { registry = "https://pypi.org/simple" }
@@ -3935,7 +3842,6 @@ version = "2.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cffi" },
-    { name = "pkgconfig" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/88/f73dae807ec68b228fba72507105e3ba80a561dc0bade0004ce24fd118fc/pyvips-2.2.3.tar.gz", hash = "sha256:43bceced0db492654c93008246a58a508e0373ae1621116b87b322f2ac72212f", size = 56626, upload-time = "2024-04-28T11:19:58.158Z" }
 
@@ -5023,9 +4929,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "github3-py", specifier = ">=3.0.0" },
-    { name = "invenio-app-rdm", extras = ["opensearch2", "profiler"], editable = "../invenio-app-rdm" },
+    { name = "invenio-app-rdm", extras = ["opensearch2", "profiler"], git = "https://github.com/olivergeneser/invenio-app-rdm?branch=feature%2Forcha" },
     { name = "invenio-logging", extras = ["sentry"], marker = "extra == 'sentry'" },
-    { name = "invenio-records-resources", editable = "../invenio-records-resources" },
+    { name = "invenio-records-resources", git = "https://github.com/inveniosoftware/invenio-records-resources?branch=fix-read-many" },
     { name = "invenio-swh", git = "https://github.com/inveniosoftware/invenio-swh?rev=v0.13.5" },
     { name = "invenio-vcs", specifier = ">=0.4.0,<1.0.0" },
     { name = "invenio-xrootd", marker = "extra == 'xrootd'", specifier = ">=3.0.0,<4.0.0" },

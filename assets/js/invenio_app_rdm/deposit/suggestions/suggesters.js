@@ -1,12 +1,14 @@
 import {
+  isPdfFile,
   registerSuggester,
   registerSuggestionBackend,
 } from "../../suggestions/registry";
 import { makeIcon } from "../../utils";
 
 registerSuggestionBackend({
-  trigger: (draftId, fileKey) => `/uploads/${encodeURIComponent(draftId)}/orcha`,
+  trigger: (draftId) => `/uploads/${encodeURIComponent(draftId)}/orcha`,
   feedback: (draftId) => `/uploads/${encodeURIComponent(draftId)}/orcha/feedback`,
+  acceptsFile: isPdfFile,
 });
 
 const creatorField = (creator) => ({

@@ -32,15 +32,15 @@ def _dev_mode():
     return bool(current_app.config.get("RDM_ORCHA_DEV_MODE"))
 
 
-def _orcha_enabled():
-    """Return if ORHCA is enabled."""
+def orcha_enabled():
+    """Return if ORCHA is enabled for the current request."""
     enabled = current_app.config.get("RDM_DEPOSIT_ORCHA_ENABLED", False)
     return enabled() if callable(enabled) else bool(enabled)
 
 
 def _require_orcha_enabled():
     """Require ORCHA to be enabled."""
-    if not _orcha_enabled():
+    if not orcha_enabled():
         abort(403)
 
 
