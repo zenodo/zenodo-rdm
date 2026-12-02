@@ -6,12 +6,14 @@ import json
 
 import yaml
 from flask import current_app
+from invenio_i18n import lazy_gettext as _
 from invenio_rdm_records.services.vcs.metadata import RDMReleaseMetadata
 from invenio_rdm_records.services.vcs.release import RDMVCSRelease
-from invenio_vcs.errors import CustomVCSReleaseNoRetryError
+from marshmallow import ValidationError
 from zenodo_legacy.licenses import legacy_to_rdm
 
 from zenodo_rdm.legacy.deserializers.schemas import LegacySchema
+from zenodo_rdm.vcs.errors import InvalidMetadataError, InvalidMetadataFileError
 from zenodo_rdm.vcs.schemas import CitationMetadataSchema
 
 
@@ -33,21 +35,26 @@ class ZenodoReleaseMetadata(RDMReleaseMetadata):
                     # File does not exists
                     return {}
                 file_data = json.loads(content.decode("utf-8"))
+            if not isinstance(file_data, dict):
+                raise ValidationError(
+                    message=_(
+                        "Expected a JSON object, got %(type)s.",
+                        type=type(file_data).__name__,
+                    ),
+                    field_name="metadata",
+                )
             repo_license = self.rdm_release.generic_repo.license_spdx
             if not file_data.get("license") and repo_license:
                 file_data.update({"license": repo_license})
             legacy_data = {"metadata": file_data}
             rdm_data = LegacySchema().load(legacy_data)
             return rdm_data["metadata"]
-        except Exception as exc:
-            current_app.logger.exception(
-                "Extra metadata load failed for file %s: %s",
-                zenodo_json_file_name,
-                exc,
-            )
-            raise CustomVCSReleaseNoRetryError(
-                message="Extra metadata load failed."
-            ) from exc
+        except UnicodeDecodeError as exc:
+            raise InvalidMetadataFileError(zenodo_json_file_name, "UTF-8", exc) from exc
+        except json.JSONDecodeError as exc:
+            raise InvalidMetadataFileError(zenodo_json_file_name, "JSON", exc) from exc
+        except ValidationError as exc:
+            raise InvalidMetadataError(zenodo_json_file_name, exc) from exc
 
     def load_citation_file(self, citation_file_name):
         """Return the citation file data, or None if it should be skipped."""
@@ -56,7 +63,14 @@ class ZenodoReleaseMetadata(RDMReleaseMetadata):
         if not citation_file_name:
             return {}
         content = self.rdm_release.retrieve_remote_file(citation_file_name)
-        return yaml.safe_load(content.decode("utf-8")) if content is not None else None
+        if content is None:
+            return None
+        try:
+            return yaml.safe_load(content.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise InvalidMetadataFileError(citation_file_name, "UTF-8", exc) from exc
+        except yaml.YAMLError as exc:
+            raise InvalidMetadataFileError(citation_file_name, "YAML", exc) from exc
 
     def load_citation_metadata(self, data):
         """Load citation metadata for Zenodo using legacy->RDM serialization.
@@ -72,21 +86,22 @@ class ZenodoReleaseMetadata(RDMReleaseMetadata):
         )
 
         try:
+            if not isinstance(data, dict):
+                raise ValidationError(
+                    message=_(
+                        "Expected a mapping, got %(type)s.",
+                        type=type(data).__name__,
+                    ),
+                    field_name="metadata",
+                )
             repo_license = self.rdm_release.generic_repo.license_spdx
             if not data.get("license") and repo_license:
                 data.update({"license": repo_license})
             legacy_data = {"metadata": CitationMetadataSchema().load(data)}
             rdm_data = LegacySchema().load(legacy_data)
             return rdm_data["metadata"]
-        except Exception as exc:
-            current_app.logger.exception(
-                "Citation metadata load failed for file %s: %s",
-                citation_file_name,
-                exc,
-            )
-            raise CustomVCSReleaseNoRetryError(
-                message="Citation metadata load failed."
-            ) from exc
+        except ValidationError as exc:
+            raise InvalidMetadataError(citation_file_name, exc) from exc
 
 
 class ZenodoVCSRelease(RDMVCSRelease):
