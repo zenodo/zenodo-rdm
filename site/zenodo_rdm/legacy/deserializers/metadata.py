@@ -212,11 +212,12 @@ class MetadataSchema(Schema):
             return missing
 
         for grant in grants:
-            if "id" not in grant:
+            grant_id = grant.get("id") if isinstance(grant, dict) else None
+            if not isinstance(grant_id, str):
                 raise ValidationError(
                     message=_(
                         "Invalid grant value provided (expected object with a "
-                        "funder/grant 'id' key): %(grant)s",
+                        "funder/grant 'id' key and string value): %(grant)s",
                         grant=grant,
                     ),
                     field_name="grants",
