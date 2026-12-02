@@ -7,6 +7,7 @@ from datetime import date
 import pycountry
 from flask import current_app
 from idutils import normalize_gnd, normalize_orcid
+from invenio_i18n import lazy_gettext as _
 from marshmallow import (
     EXCLUDE,
     Schema,
@@ -211,6 +212,15 @@ class MetadataSchema(Schema):
             return missing
 
         for grant in grants:
+            if "id" not in grant:
+                raise ValidationError(
+                    message=_(
+                        "Invalid grant value provided (expected object with a "
+                        "funder/grant 'id' key): %(grant)s",
+                        grant=grant,
+                    ),
+                    field_name="grants",
+                )
             # FP7 project grant - special case for FP7 project grant
             if "::" not in grant["id"]:
                 grant["id"] = "10.13039/501100000780::{0}".format(grant["id"])
@@ -291,7 +301,12 @@ class MetadataSchema(Schema):
             legacy_license = LEGACY_LICENSES.get(license_id)
             if not legacy_license:
                 raise ValidationError(
-                    message=f"Invalid license provided: {license_id}",
+                    message=_(
+                        "The license '%(license_id)s' is not present in our "
+                        "system. For the available licenses please check "
+                        "https://developers.zenodo.org/#licenses",
+                        license_id=license_id,
+                    ),
                     field_name="license",
                 )
             ret = {"title": {"en": legacy_license["title"]}}
