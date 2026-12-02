@@ -21,10 +21,6 @@ dependencies = [
     "invenio-vcs>=0.4.0,<1.0.0",
 ]
 
-[tool.uv]
-# Temp fix linux
-constraint-dependencies = ["watchdog<7"]
-
 [tool.uv.sources]
 zenodo-rdm = { workspace = true }
 zenodo-legacy = { workspace = true }
