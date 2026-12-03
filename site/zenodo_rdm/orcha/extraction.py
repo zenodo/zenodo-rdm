@@ -373,7 +373,6 @@ class OrchaResource(ErrorHandlersMixin, Resource):
         except (KeyError, TypeError, ValueError):
             return {"error": "Invalid response from workflow service."}, 502
 
-    @require_orcha_enabled
     @request_view_args
     def download_orcha_file(self):
         """Download an ORCHA file."""
