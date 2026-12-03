@@ -21,6 +21,18 @@ GENERIC_RELEASE_ERROR = _(
 )
 
 
+def invalid_relation_value_error(release, ex: InvalidRelationValue):
+    """Handler for a metadata reference (e.g. funder/award) not found in the vocabulary.
+
+    Raised by record commit. Displays a localized generic relation-error message.
+    """
+    exception = _(
+        "A reference in your repository's metadata, such as a funder or award "
+        "ID, was not recognized."
+    )
+    release_default_exception_handler(release, exception)
+
+
 def generic_no_retry_error(release, ex):
     """Fallback for other no-retry errors raised upstream."""
     release_default_exception_handler(release, str(ex) or GENERIC_RELEASE_ERROR)
@@ -34,6 +46,7 @@ def generic_release_error(release, ex):
 VCS_ERROR_HANDLERS = [
     (InvalidMetadataFileError, release_default_exception_handler),
     (InvalidMetadataError, release_default_exception_handler),
+    (InvalidRelationValue, invalid_relation_value_error),
     (CustomVCSReleaseNoRetryError, generic_no_retry_error),
     (Exception, generic_release_error),
 ]
