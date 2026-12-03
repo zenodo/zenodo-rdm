@@ -1,0 +1,9 @@
+{% set name = "@" ~ user.username if user.username is not none else "Zenodo user" %}{{ _('Hello, %(name)s!', name=name) }}
+
+{{ _("Someone, hopefully you, wants to %(action)s on your Zenodo account.", action=action_text) }}
+
+{{ _("If it was you, open the link below. It works once and expires in %(minutes)s minutes.", minutes=ttl_minutes) }}
+
+{{ link }}
+
+{{ _("If you didn't ask for this, you can ignore this email.") }}
