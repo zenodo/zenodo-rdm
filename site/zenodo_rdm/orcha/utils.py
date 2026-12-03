@@ -5,14 +5,9 @@ import time
 
 import requests
 from flask import current_app
-
-from .extraction import _orcha_client, _workflow_token
 from invenio_access.permissions import system_identity
-from invenio_app_rdm.orcha.views import (
-    _file_download_url,
-    _orcha_client,
-    _workflow_token,
-)
+
+from .extraction import _file_download_url, _orcha_client, _workflow_token
 
 FUNDING_CHECK_INSTRUCTIONS = """
     Given a record's title and description, and an EU grant's official description,
@@ -118,4 +113,5 @@ def run_compare_metadata_workflow(pid_value, file_key, metadata):
     }
     response = _trigger_workflow(client, token, payload)
     workflow_id = response["public_id"]
-    return _poll_to_return_result(client, workflow_id, poll_until=40)
+    # Use the default poll budget (60s)
+    return _poll_to_return_result(client, workflow_id)
