@@ -8,6 +8,7 @@ responsible for setting a user-facing message.
 """
 
 from invenio_i18n import lazy_gettext as _
+from invenio_records.systemfields.relations.errors import InvalidRelationValue
 from invenio_vcs.errors import CustomVCSReleaseNoRetryError
 from invenio_vcs.tasks import release_default_exception_handler
 
@@ -20,14 +21,16 @@ GENERIC_RELEASE_ERROR = _(
 )
 
 
-def invalid_metadata_file_error(release, ex: InvalidMetadataFileError):
-    """Handler for malformed metadata files (invalid JSON/YAML)."""
-    release_default_exception_handler(release, ex)
+def invalid_relation_value_error(release, ex: InvalidRelationValue):
+    """Handler for a metadata reference (e.g. funder/award) not found in the vocabulary.
 
-
-def invalid_metadata_error(release, ex: InvalidMetadataError):
-    """Handler for metadata files that failed schema validation."""
-    release_default_exception_handler(release, ex)
+    Raised by record commit. Displays a localized generic relation-error message.
+    """
+    exception = _(
+        "A reference in your repository's metadata, such as a funder or award "
+        "ID, was not recognized."
+    )
+    release_default_exception_handler(release, exception)
 
 
 def generic_no_retry_error(release, ex):
@@ -41,8 +44,9 @@ def generic_release_error(release, ex):
 
 
 VCS_ERROR_HANDLERS = [
-    (InvalidMetadataFileError, invalid_metadata_file_error),
-    (InvalidMetadataError, invalid_metadata_error),
+    (InvalidMetadataFileError, release_default_exception_handler),
+    (InvalidMetadataError, release_default_exception_handler),
+    (InvalidRelationValue, invalid_relation_value_error),
     (CustomVCSReleaseNoRetryError, generic_no_retry_error),
     (Exception, generic_release_error),
 ]
