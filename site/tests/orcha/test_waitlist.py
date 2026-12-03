@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-
 BASE_URL = "https://127.0.0.1:5000"
 WAITLIST_URL = f"{BASE_URL}/ai-assist-features-waitlist"
 DISMISS_URL = f"{WAITLIST_URL}/dismiss"

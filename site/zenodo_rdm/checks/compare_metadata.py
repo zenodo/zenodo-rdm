@@ -1,9 +1,5 @@
-# -*- coding: utf-8 -*-
-#
-# Copyright (C) 2026 CERN.
-#
-# Zenodo RDM is free software; you can redistribute it and/or modify
-# it under the terms of the MIT License; see LICENSE file for more details.
+# SPDX-FileCopyrightText: 2026 CERN
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Metadata comparison check using orcha."""
 
 import hashlib
@@ -14,7 +10,9 @@ from dataclasses import dataclass, field
 import bleach
 import requests
 from invenio_checks.base import Check, CheckResult
-from invenio_checks.models import CheckConfig
+from invenio_checks.models import CheckConfig, Severity
+from invenio_i18n import gettext as _
+from invenio_records_resources.services.uow import ModelCommitOp
 
 from zenodo_rdm.orcha.utils import run_compare_metadata_workflow
 
@@ -86,7 +84,10 @@ class MetadataComparisonCheck(Check):
             p = c.get("person_or_org", {})
             family = p.get("family_name", "")
             given = p.get("given_name", "")
-            name = f"{family}, {given}".strip(", ") if given else family
+            if p.get("type") == "organizational":
+                name = p.get("name", "")
+            else:
+                name = f"{family}, {given}".strip(", ") if given else family
             orcid = next(
                 (
                     i["identifier"]
@@ -151,17 +152,17 @@ class MetadataComparisonCheck(Check):
         files = record.files
         if not files or not files.entries:
             check_result.success = False
-            check_result.description = "Record has no files to compare against."
+            check_result.description = _("Record has no files to compare against.")
             return check_result, {}
 
         file_keys = list(files.entries.keys())
         if len(file_keys) > 1:
-            msg = "Metadata check only supports records with a single file."
+            msg = _("Metadata check only supports records with a single file.")
             return get_updated_result(check_result, msg, False), {}
 
         file_key = file_keys[0]
         if not (files.mimetypes[0] == "application/pdf" and file_key.lower().endswith(".pdf")):
-            msg = "Metadata check only supports PDF files."
+            msg = _("Metadata check only supports PDF files.")
             return get_updated_result(check_result, msg, False), {}
 
         pid_value = record.pid.pid_value
@@ -172,17 +173,17 @@ class MetadataComparisonCheck(Check):
                 pid_value, file_key, current_metadata
             )
         except (RuntimeError, requests.ConnectionError, requests.HTTPError):
-            msg = "Metadata comparison service unavailable."
+            msg = _("Metadata comparison service unavailable.")
             return get_updated_result(check_result, msg, False), {}
         except requests.Timeout:
-            msg = "Metadata comparison service timed out, please try again."
+            msg = _("Metadata comparison service timed out, please try again.")
             return get_updated_result(check_result, msg, False), {}
 
         if status == "error":
-            msg = "Error running the metadata comparison check. Please try again later."
+            msg = _("Error running the metadata comparison check. Please try again later.")
             return get_updated_result(check_result, msg, False), {}
         if status == "timeout":
-            msg = "Metadata comparison service timed out, please try again."
+            msg = _("Metadata comparison service timed out, please try again.")
             return get_updated_result(check_result, msg, False), {}
 
         describes_file = result.get("describes_file")
@@ -210,3 +211,32 @@ class MetadataComparisonCheck(Check):
             "workflow_id": result.get("workflow_id"),
             "input_hash": self._get_input_hash(record),
         }
+
+
+COMPARE_METADATA_CHECK_CONFIG = {
+    "compare_metadata_title": MetadataComparisonCheck.default_messages["title"],
+    "compare_metadata_description": MetadataComparisonCheck.default_messages[
+        "description"
+    ],
+}
+
+
+def enable_compare_metadata_check(community_id, uow):
+    """Create or update the compare_metadata CheckConfig for a community."""
+    existing_check = CheckConfig.query.filter_by(
+        community_id=community_id, check_id=MetadataComparisonCheck.id
+    ).one_or_none()
+    if existing_check:
+        existing_check.params = COMPARE_METADATA_CHECK_CONFIG
+        existing_check.target_type = MetadataComparisonCheck.target_type
+        check_config = existing_check
+    else:
+        check_config = CheckConfig(
+            community_id=community_id,
+            check_id=MetadataComparisonCheck.id,
+            params=COMPARE_METADATA_CHECK_CONFIG,
+            target_type=MetadataComparisonCheck.target_type,
+            severity=Severity.WARN,
+            enabled=True,
+        )
+    uow.register(ModelCommitOp(check_config))
