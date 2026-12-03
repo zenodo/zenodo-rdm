@@ -4909,7 +4909,7 @@ source = { editable = "site" }
 
 [[package]]
 name = "zenodo-rdm-app"
-version = "30.0.0"
+version = "30.0.1"
 source = { virtual = "." }
 dependencies = [
     { name = "github3-py" },
