@@ -162,13 +162,15 @@ def test_file_download_token_for_other_file(
     assert served_file == []
 
 
-def test_file_download_requires_orcha_enabled(
-    client, orcha_config, served_file, monkeypatch, app
+def test_file_download_ignores_per_user_orcha_gate(
+    client, orcha_config, served_file, monkeypatch, app, orcha_private_key
 ):
-    """Nothing is served when ORCHA is disabled, even with a token."""
-    monkeypatch.setitem(app.config, "RDM_ORCHA_ENABLED", False)
+    """The worker has no user session, so its signed URL must not need it."""
+    monkeypatch.setitem(app.config, "RDM_ORCHA_ENABLED", lambda: False)
+    token = _mint_token(orcha_private_key)
 
-    res = client.get(_download_url(token="anything"))
+    res = client.get(_download_url(token=token))
 
-    assert res.status_code == 403
-    assert served_file == []
+    assert res.status_code == 200
+    assert res.data == b"%PDF-1.7"
+    assert served_file == [(PID_VALUE, FILE_KEY)]
