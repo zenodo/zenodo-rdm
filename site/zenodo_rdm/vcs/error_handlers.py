@@ -8,6 +8,7 @@ responsible for setting a user-facing message.
 """
 
 from invenio_i18n import lazy_gettext as _
+from invenio_records.systemfields.relations.errors import InvalidRelationValue
 from invenio_vcs.errors import CustomVCSReleaseNoRetryError
 from invenio_vcs.tasks import release_default_exception_handler
 
@@ -18,16 +19,6 @@ GENERIC_RELEASE_ERROR = _(
     "release has not been published within the next hour, please check our "
     "FAQ or contact us via our support form to resolve this issue."
 )
-
-
-def invalid_metadata_file_error(release, ex: InvalidMetadataFileError):
-    """Handler for malformed metadata files (invalid JSON/YAML)."""
-    release_default_exception_handler(release, ex)
-
-
-def invalid_metadata_error(release, ex: InvalidMetadataError):
-    """Handler for metadata files that failed schema validation."""
-    release_default_exception_handler(release, ex)
 
 
 def generic_no_retry_error(release, ex):
@@ -41,8 +32,8 @@ def generic_release_error(release, ex):
 
 
 VCS_ERROR_HANDLERS = [
-    (InvalidMetadataFileError, invalid_metadata_file_error),
-    (InvalidMetadataError, invalid_metadata_error),
+    (InvalidMetadataFileError, release_default_exception_handler),
+    (InvalidMetadataError, release_default_exception_handler),
     (CustomVCSReleaseNoRetryError, generic_no_retry_error),
     (Exception, generic_release_error),
 ]
