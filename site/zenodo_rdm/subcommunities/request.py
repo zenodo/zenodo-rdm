@@ -8,6 +8,7 @@ import invenio_communities.notifications.builders as notifications
 from invenio_access.permissions import system_identity
 from invenio_checks.api import ChecksAPI
 from invenio_checks.models import CheckConfig, Severity
+from invenio_communities.members.records.models import MemberModel
 from invenio_communities.proxies import current_communities
 from invenio_communities.subcommunities.services.request import (
     AcceptSubcommunity,
@@ -16,6 +17,7 @@ from invenio_communities.subcommunities.services.request import (
     DeclineSubcommunity,
     DeclineSubcommunityInvitation,
 )
+from invenio_db import db
 from invenio_notifications.services.uow import NotificationOp
 from invenio_rdm_records.proxies import (
     current_community_records_service,
@@ -31,6 +33,9 @@ from invenio_requests.customizations.event_types import CommentEventType
 from invenio_requests.proxies import current_events_service
 from invenio_vocabularies.contrib.awards.api import Award
 from marshmallow import fields
+
+from zenodo_rdm.checks.compare_metadata import enable_compare_metadata_check
+from zenodo_rdm.permissions import get_orcha_access_user_ids
 
 
 def _add_community_records(child_id, parent_id, uow):
@@ -158,6 +163,26 @@ def _update_subcommunity_funding(request, subcommunity, uow):
     return subcommunity
 
 
+def _enable_compare_metadata_if_orcha_owner(subcommunity, uow):
+    """Enable the compare_metadata check if an owner of the subcommunity has orcha-access."""
+    orcha_user_ids = get_orcha_access_user_ids()
+    if not orcha_user_ids:
+        return
+
+    is_orcha_owned = db.session.query(
+        db.session.query(MemberModel.id)
+        .filter(
+            MemberModel.community_id == str(subcommunity.id),
+            MemberModel.role == "owner",
+            MemberModel.active.is_(True),
+            MemberModel.user_id.in_(orcha_user_ids),
+        )
+        .exists()
+    ).scalar()
+    if is_orcha_owned:
+        enable_compare_metadata_check(subcommunity.id, uow)
+
+
 class SubcommunityAcceptAction(AcceptSubcommunity):
     """Represents an accept action used to accept a subcommunity.
 
@@ -172,6 +197,7 @@ class SubcommunityAcceptAction(AcceptSubcommunity):
         _add_community_records(subcommunity.id, parent.id, uow)
         _add_subcommunity_funding_check(self.request, subcommunity, uow)
         _add_subcommunity_llm_funding_check(subcommunity, uow)
+        _enable_compare_metadata_if_orcha_owner(subcommunity, uow)
 
         super().execute(identity, uow)
 
@@ -301,6 +327,7 @@ class SubCommunityInvitationAcceptAction(AcceptSubcommunityInvitation):
         _update_subcommunity_funding(self.request, child, uow)
         _add_subcommunity_funding_check(self.request, child, uow)
         _add_subcommunity_llm_funding_check(child, uow)
+        _enable_compare_metadata_if_orcha_owner(child, uow)
         # moving the community is handled by super()
 
         super().execute(identity, uow)
@@ -323,6 +350,7 @@ class SubcommunityInvitationExpireAction(actions.ExpireAction):
         _update_subcommunity_funding(self.request, child, uow)
         _add_subcommunity_funding_check(self.request, child, uow)
         _add_subcommunity_llm_funding_check(child, uow)
+        _enable_compare_metadata_if_orcha_owner(child, uow)
 
         super().execute(identity, uow)
 

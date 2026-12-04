@@ -5,8 +5,9 @@ import time
 
 import requests
 from flask import current_app
+from invenio_access.permissions import system_identity
 
-from .extraction import _orcha_client, _workflow_token
+from .extraction import _file_download_url, _orcha_client, _workflow_token
 
 FUNDING_CHECK_INSTRUCTIONS = """
     Given a record's title and description, and an EU grant's official description,
@@ -20,27 +21,24 @@ FUNDING_CHECK_INSTRUCTIONS = """
     - message: a one-sentence explanation of your decision
 """
 
-def run_funding_relevance_workflow(metadata, award_description, rule=""):
-    """Run the funding relevance LLM workflow, returning the result dict or {} on timeout."""
+
+def _get_orcha_client_token():
     try:
         client = _orcha_client()
         token = _workflow_token(client)
+        return client, token
     except RuntimeError as e:
         current_app.logger.error("Orcha misconfiguration: %s", e)
         raise
 
+
+def _trigger_workflow(client, token, payload):
     try:
         response = client.trigger_workflow(
-            payload={
-                "workflow_type": "check_funding_relevance",
-                "params": {
-                    "metadata": metadata,
-                    "award_description": award_description,
-                    "rule": rule or FUNDING_CHECK_INSTRUCTIONS,
-                },
-            },
+            payload=payload,
             token=token,
         )
+        return response
     except requests.ConnectionError:
         current_app.logger.error("Cannot reach Orcha at %s", client.base_url)
         raise
@@ -63,21 +61,57 @@ def run_funding_relevance_workflow(metadata, award_description, rule=""):
             )
         elif status in (400, 422):
             current_app.logger.error(
-                "Orcha rejected funding check payload (HTTP %s): %s", status, body
+                "Orcha rejected check payload (HTTP %s): %s", status, body
             )
         else:
             current_app.logger.error("Orcha failed HTTP %s: %s", status, body)
         raise
 
-    workflow_id = response["public_id"]
-    # poll for result using a scoped token
+
+def _poll_to_return_result(client, workflow_id, poll_until=20, sleep_time=3):
     workflow_token = _workflow_token(client, workflow_id)
-    # Poll until done
-    for _ in range(20):
-        time.sleep(3)
+    for _ in range(poll_until):
+        time.sleep(sleep_time)
         data = client.get_workflow(workflow_id, workflow_token)
         if data["status"] in ("success", "error"):
             result = data.get("result") or {}
             result["workflow_id"] = workflow_id
-            return result
-    return {}
+            return data["status"], result
+    return "timeout", {}
+
+
+def run_funding_relevance_workflow(metadata, award_description, rule=""):
+    """Run the funding relevance LLM workflow, returning the result dict or {} on timeout."""
+    client, token = _get_orcha_client_token()
+    payload = {
+        "workflow_type": "check_funding_relevance",
+        "params": {
+            "metadata": metadata,
+            "award_description": award_description,
+            "rule": rule or FUNDING_CHECK_INSTRUCTIONS,
+        },
+    }
+    response = _trigger_workflow(client, token, payload)
+    workflow_id = response["public_id"]
+    # poll for result using a scoped token, until done
+    _status, result = _poll_to_return_result(client, workflow_id)
+    return result
+
+
+def run_compare_metadata_workflow(pid_value, file_key, metadata):
+    """Run the compare_metadata LLM workflow, returning the result dict or {} on timeout."""
+    client, token = _get_orcha_client_token()
+    file_url = _file_download_url(
+        pid_value, client, key=file_key, identity=system_identity
+    )
+    payload = {
+        "workflow_type": "compare_metadata",
+        "params": {
+            "url": file_url,
+            "metadata": metadata,
+        },
+    }
+    response = _trigger_workflow(client, token, payload)
+    workflow_id = response["public_id"]
+    # Use the default poll budget (60s)
+    return _poll_to_return_result(client, workflow_id)

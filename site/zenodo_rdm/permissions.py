@@ -3,7 +3,10 @@
 """Zenodo permissions."""
 
 from invenio_access import Permission, action_factory
+from invenio_access.models import ActionRoles, ActionUsers
+from invenio_accounts.models import userrole
 from invenio_communities.permissions import CommunityPermissionPolicy
+from invenio_db import db
 from invenio_rdm_records.services.generators import (
     AccessGrant,
     CommunityInclusionReviewers,
@@ -286,3 +289,32 @@ class ZenodoCommunityPermissionPolicy(CommunityPermissionPolicy):
 
 orcha_access_action = action_factory("orcha-access")
 orcha_access_permission = Permission(orcha_access_action)
+
+
+def _orcha_access_user_ids(exclude):
+    """Return ids of users allowed/denied the orcha-access action, directly or via a role."""
+    user_ids = {
+        uid
+        for (uid,) in db.session.query(ActionUsers.user_id).filter_by(
+            action=orcha_access_action.value, exclude=exclude
+        )
+    }
+    role_ids = [
+        rid
+        for (rid,) in db.session.query(ActionRoles.role_id).filter_by(
+            action=orcha_access_action.value, exclude=exclude
+        )
+    ]
+    if role_ids:
+        user_ids |= {
+            uid
+            for (uid,) in db.session.query(userrole.c.user_id).filter(
+                userrole.c.role_id.in_(role_ids)
+            )
+        }
+    return user_ids
+
+
+def get_orcha_access_user_ids():
+    """Return ids of users granted the orcha-access action (allow minus deny)."""
+    return _orcha_access_user_ids(exclude=False) - _orcha_access_user_ids(exclude=True)
