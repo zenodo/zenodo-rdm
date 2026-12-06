@@ -3,6 +3,7 @@
 """Zenodo files utilities."""
 
 import mimetypes
+import threading
 import time
 import unicodedata
 from io import BytesIO
@@ -24,16 +25,23 @@ except ImportError:
     # use base PyFSFileStorage instead
     from invenio_files_rest.storage.pyfs import PyFSFileStorage as BaseFileStorage
 
+_eos_sessions = threading.local()
+
 
 class EOSFilesOffload(BaseFileStorage):
     """Offload file downloads to another server."""
 
     def _get_auth_session(self):
-        """Get a requests session with authentication configured.
+        """Get this thread's requests session with authentication configured.
 
         If X.509 is enabled, it will be used, otherwise kerberos will be used.
         """
-        s = requests.Session()
+        # Reused so each download doesn't pay a new TLS handshake with EOS. One per
+        # thread, since requests doesn't promise a Session is thread-safe
+        s = getattr(_eos_sessions, "session", None)
+        if s is not None:
+            return s
+        s = _eos_sessions.session = requests.Session()
         x509_enabled = current_app.config.get("ZENODO_EOS_OFFLOAD_AUTH_X509", False)
         cert = current_app.config.get("ZENODO_EOS_OFFLOAD_X509_CERT_PATH")
         key = current_app.config.get("ZENODO_EOS_OFFLOAD_X509_KEY_PATH")
