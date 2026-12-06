@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import requests
 from flask import current_app, make_response, redirect, request
+from invenio_db import db
 from invenio_files_rest.helpers import sanitize_mimetype, send_stream
 from invenio_files_rest.storage.pyfs import pyfs_storage_factory
 from werkzeug.http import dump_options_header
@@ -111,6 +112,16 @@ class EOSFilesOffload(BaseFileStorage):
                 trusted=trusted,
                 as_attachment=as_attachment,
             )
+
+        # The permission checks are done. End the transaction so pgbouncer gets its
+        # server connection back before calling EOS, which can take seconds, or
+        # streaming the whole file through this worker. A download writes nothing,
+        # and the session is rolled back at the end of the request anyway.
+        # rollback() rather than close(), so objects already loaded, like
+        # current_user, stay attached for code that runs later in the request.
+        session = db.session()
+        if not session.in_nested_transaction():
+            session.rollback()
 
         should_offload = (
             current_app.config["ZENODO_EOS_OFFLOAD_ENABLED"]
@@ -266,6 +277,11 @@ class EOSGatewayOffload(EOSFilesOffload):
         # No need to redirect HEAD requests to the gateway
         if request.method == "HEAD":
             return super().send_file(filename, **send_kwargs)
+
+        # End the transaction before the token request, see EOSFilesOffload
+        session = db.session()
+        if not session.in_nested_transaction():
+            session.rollback()
 
         mimetype = mimetypes.guess_type(filename)[0]
         if mimetype is not None:
