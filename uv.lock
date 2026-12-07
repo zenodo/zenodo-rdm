@@ -1526,7 +1526,7 @@ wheels = [
 [[package]]
 name = "invenio-app-rdm"
 version = "15.0.0b10.dev0"
-source = { git = "https://github.com/inveniosoftware/invenio-app-rdm?branch=feature%2Forcha#d232002e580112af2077125e5a94b4402e27af11" }
+source = { git = "https://github.com/inveniosoftware/invenio-app-rdm?branch=feature%2Forcha#841dffec7c73a1b1417a1856592bc78244df1c9d" }
 dependencies = [
     { name = "cairosvg" },
     { name = "invenio-access" },
