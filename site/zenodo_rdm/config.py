@@ -209,6 +209,16 @@ ZENODO_FRONTPAGE_RECENT_UPLOADS_QUERY = dsl.query.Bool(
 
 ZENODO_FRONTPAGE_CACHE_TIMEOUT = 60 * 30
 
+# Seasonal theme
+# ==============
+ZENODO_SEASONAL_THEME = None
+"""Active seasonal UI theme, or ``None`` for none.
+
+Supported values: ``"christmas"`` (hat logo and snow). Each theme lives in
+``templates/semantic-ui/zenodo_rdm/seasonal/<name>.html`` with styles scoped
+to ``html.season-<name>``. Unknown values are ignored (with a warning).
+"""
+
 
 # Citations
 # =========

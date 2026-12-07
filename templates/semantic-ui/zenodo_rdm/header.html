@@ -1,0 +1,20 @@
+{#
+  SPDX-FileCopyrightText: 2026 CERN
+  SPDX-License-Identifier: GPL-3.0-or-later
+#}
+{#- Zenodo header: swaps in the seasonal logo when a seasonal theme is active. -#}
+{%- extends "invenio_app_rdm/header.html" %}
+
+{%- block brand %}
+  {%- set season = seasonal_theme() %}
+  {%- if season %}
+    {%- from "zenodo_rdm/seasonal/" ~ season ~ ".html" import logo %}
+    {{ logo(
+         href=invenio_url_for('invenio_app_rdm.index'),
+         alt=_(config.THEME_SITENAME) ~ " " ~ _('home'),
+         img_class="ui image rdm-logo"
+       ) }}
+  {%- else %}
+    {{ super() }}
+  {%- endif %}
+{%- endblock brand %}
