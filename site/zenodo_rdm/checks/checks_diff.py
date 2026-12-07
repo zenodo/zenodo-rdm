@@ -70,10 +70,12 @@ def _diff_list_value(current_list, suggested_list):
             suggested_items.append(f"<li>{s_html}</li>")
 
     current_html = (
-        f'<ul class="rel-ml-2">{"".join(current_items)}</ul>' if current_items else ""
+        f'<ul class="rel-ml-1" style="padding-left: 20px;">{"".join(current_items)}</ul>'
+        if current_items
+        else ""
     )
     suggested_html = (
-        f'<ul class="rel-ml-2">{"".join(suggested_items)}</ul>'
+        f'<ul class="rel-ml-1" style="padding-left: 20px;">{"".join(suggested_items)}</ul>'
         if suggested_items
         else ""
     )
