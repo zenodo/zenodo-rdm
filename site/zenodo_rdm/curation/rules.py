@@ -1,10 +1,13 @@
-# SPDX-FileCopyrightText: 2024 CERN
+# SPDX-FileCopyrightText: 2024-2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Rules for curation."""
+
+import time
 
 import arrow
 from flask import current_app
 from invenio_access.permissions import system_identity
+from invenio_checks.base import CheckPending
 from invenio_communities.proxies import current_communities
 from invenio_rdm_records.requests import CommunityInclusion, CommunitySubmission
 from invenio_records_resources.proxies import current_service_registry
@@ -265,6 +268,31 @@ def community_data_award_acronym(record):
     return False
 
 
+def _run_funding_relevance_workflow_poll(
+    record, metadata, award_description, rule, max_attempts=7
+):
+    """Run the funding relevance workflow.
+
+    This curation job has no Celery-retry/CheckRun machinery to resume a
+    ``CheckPending`` from later (unlike the `FundingCheck` check), so it polls
+    in a local loop instead.
+    """
+    state = None
+    for _ in range(max_attempts):
+        try:
+            return run_funding_relevance_workflow(
+                metadata, award_description, rule, state=state
+            )
+        except CheckPending as e:
+            state = e.state
+            time.sleep(e.retry_after)
+    current_app.logger.warning(
+        "Funding workflow exceeded max_attempts for record %s, failing",
+        record.pid.pid_value,
+    )
+    return {}
+
+
 def check_funding_relevance_llm_workflow(record):
     """Check funding relevance via the orcha LLM workflow."""
     metadata = {
@@ -276,7 +304,9 @@ def check_funding_relevance_llm_workflow(record):
     awards = _get_ec_awards(record)
     for award in awards:
         award_description = award.get("description", {}).get("en")
-        response = run_funding_relevance_workflow(metadata, award_description, rule)
+        response = _run_funding_relevance_workflow_poll(
+            record, metadata, award_description, rule
+        )
         if response.get("match"):
             return True
     return False
