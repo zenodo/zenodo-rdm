@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: 2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Orcha related helpers."""
-import time
-
 import requests
 from flask import current_app
 from invenio_access.permissions import system_identity
+from invenio_checks.base import CheckPending
 
 from .extraction import _file_download_url, _orcha_client, _workflow_token
+
+#: Seconds to wait between polls of a triggered orcha workflow: retry_after
+ORCHA_POLL_INTERVAL = 3
 
 FUNDING_CHECK_INSTRUCTIONS = """
     Given a record's title and description, and an EU grant's official description,
@@ -68,20 +70,31 @@ def _trigger_workflow(client, token, payload):
         raise
 
 
-def _poll_to_return_result(client, workflow_id, poll_until=20, sleep_time=3):
+def _trigger_or_resume(client, token, payload, state):
+    """Return a workflow id, triggering a new workflow only if `state` has none."""
+    workflow_id = (state or {}).get("orcha_workflow_id")
+    if workflow_id is not None:
+        return workflow_id
+    response = _trigger_workflow(client, token, payload)
+    return response["public_id"]
+
+
+def _poll_or_raise(client, workflow_id, state):
+    """Return the workflow result or raises `CheckPending`."""
     workflow_token = _workflow_token(client, workflow_id)
-    for _ in range(poll_until):
-        time.sleep(sleep_time)
-        data = client.get_workflow(workflow_id, workflow_token)
-        if data["status"] in ("success", "error"):
-            result = data.get("result") or {}
-            result["workflow_id"] = workflow_id
-            return data["status"], result
-    return "timeout", {}
+    data = client.get_workflow(workflow_id, workflow_token)
+    if data["status"] not in ("success", "error"):
+        raise CheckPending(
+            state={**(state or {}), "orcha_workflow_id": workflow_id},
+            retry_after=ORCHA_POLL_INTERVAL,
+        )
+    result = data.get("result") or {}
+    result["workflow_id"] = workflow_id
+    return data["status"], result
 
 
-def run_funding_relevance_workflow(metadata, award_description, rule=""):
-    """Run the funding relevance LLM workflow, returning the result dict or {} on timeout."""
+def run_funding_relevance_workflow(metadata, award_description, rule="", state=None):
+    """Run the funding relevance LLM workflow. Returns the result dict or raises `CheckPending`."""
     client, token = _get_orcha_client_token()
     payload = {
         "workflow_type": "check_funding_relevance",
@@ -91,15 +104,13 @@ def run_funding_relevance_workflow(metadata, award_description, rule=""):
             "rule": rule or FUNDING_CHECK_INSTRUCTIONS,
         },
     }
-    response = _trigger_workflow(client, token, payload)
-    workflow_id = response["public_id"]
-    # poll for result using a scoped token, until done
-    _status, result = _poll_to_return_result(client, workflow_id)
+    workflow_id = _trigger_or_resume(client, token, payload, state)
+    _status, result = _poll_or_raise(client, workflow_id, state)
     return result
 
 
-def run_compare_metadata_workflow(pid_value, file_key, metadata):
-    """Run the compare_metadata LLM workflow, returning the result dict or {} on timeout."""
+def run_compare_metadata_workflow(pid_value, file_key, metadata, state=None):
+    """Run the compare_metadata LLM workflow. Returns the result dict or raises `CheckPending`."""
     client, token = _get_orcha_client_token()
     file_url = _file_download_url(
         pid_value, client, key=file_key, identity=system_identity
@@ -111,7 +122,5 @@ def run_compare_metadata_workflow(pid_value, file_key, metadata):
             "metadata": metadata,
         },
     }
-    response = _trigger_workflow(client, token, payload)
-    workflow_id = response["public_id"]
-    # Use the default poll budget (60s)
-    return _poll_to_return_result(client, workflow_id)
+    workflow_id = _trigger_or_resume(client, token, payload, state)
+    return _poll_or_raise(client, workflow_id, state)
