@@ -131,6 +131,7 @@ class MetadataComparisonCheck(Check):
             if not success:
                 check_result.errors.append(
                     {
+                        "field": "files",
                         "messages": [message],
                         "description": description,
                         "severity": config.severity.error_value,
