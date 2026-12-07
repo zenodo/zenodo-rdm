@@ -1,0 +1,68 @@
+{#
+  SPDX-FileCopyrightText: 2026 CERN
+  SPDX-License-Identifier: GPL-3.0-or-later
+#}
+{#-
+  Christmas seasonal theme (ZENODO_SEASONAL_THEME = "christmas"): hat logo and
+  snow. Styles live in the "Seasonal themes" block of globals/site.overrides,
+  scoped to html.season-christmas.
+
+  Clicking the hat toggles the snow for the browser session (session cookie
+  "zenodo-snow=off").
+
+  Every seasonal template provides the same macros:
+  - logo(href, alt, img_class, wrapper_class): replaces the site logo.
+  - head(): extra markup for <head>.
+-#}
+
+{#- Hat logo with an invisible snow toggle button laid over the hat. -#}
+{%- macro logo(href, alt, img_class="ui image", wrapper_class="") %}
+<div class="zenodo-christmas-logo {{ wrapper_class }}">
+  <a class="logo-link" href="{{ href }}">
+    <img class="{{ img_class }}"
+         src="{{ url_for('static', filename='images/zenodo-christmas.svg') }}"
+         alt="{{ alt }}"/>
+  </a>
+  <button type="button"
+          class="christmas-hat-toggle"
+          data-label-off="{{ _('Turn off the snow') }}"
+          data-label-on="{{ _('Turn on the snow') }}"></button>
+</div>
+{%- endmacro %}
+
+{#- Runs in <head> so the snow state is applied before the page renders. -#}
+{%- macro head() %}
+<script>
+  (function () {
+    var COOKIE = "zenodo-snow";
+    var root = document.documentElement;
+
+    root.classList.add("christmas-js");
+    if (("; " + document.cookie).indexOf("; " + COOKIE + "=off") !== -1) {
+      root.classList.add("snow-off");
+    }
+
+    function updateLabels() {
+      var off = root.classList.contains("snow-off");
+      document.querySelectorAll(".christmas-hat-toggle").forEach(function (button) {
+        var label = off ? button.dataset.labelOn : button.dataset.labelOff;
+        button.setAttribute("aria-label", label);
+        button.title = label;
+      });
+    }
+
+    document.addEventListener("DOMContentLoaded", updateLabels);
+    document.addEventListener("click", function (event) {
+      if (!event.target.closest(".christmas-hat-toggle")) {
+        return;
+      }
+      var off = root.classList.toggle("snow-off");
+      // No Expires/Max-Age when turning off: a session cookie.
+      document.cookie =
+        COOKIE + (off ? "=off" : "=; Max-Age=0") + "; Path=/; SameSite=Lax" +
+        (location.protocol === "https:" ? "; Secure" : "");
+      updateLabels();
+    });
+  })();
+</script>
+{%- endmacro %}

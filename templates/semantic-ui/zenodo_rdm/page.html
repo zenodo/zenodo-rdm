@@ -2,8 +2,14 @@
   SPDX-FileCopyrightText: 2026 CERN
   SPDX-License-Identifier: GPL-3.0-or-later
 #}
-{#- Zenodo base template: adds link-preview metadata (Open Graph / Twitter). -#}
+{#- Zenodo base template: adds link-preview metadata (Open Graph / Twitter) and the seasonal theme. -#}
 {%- extends "invenio_app_rdm/page.html" -%}
+
+{#- Seasonal theme (ZENODO_SEASONAL_THEME): "season-<name>" class on <html> scopes its styles. -#}
+{%- set active_season = seasonal_theme() %}
+{%- if active_season %}
+  {%- set html_css_classes = (html_css_classes or []) + ["season-" ~ active_season] %}
+{%- endif %}
 
 {%- block head_meta %}
   {{ super() }}
@@ -23,3 +29,12 @@
   <meta property="og:image" content="{{ og_image }}" />
   <meta name="twitter:image" content="{{ og_image }}" />
 {%- endblock head_meta %}
+
+{%- block head %}
+  {{ super() }}
+  {%- set season = seasonal_theme() %}
+  {%- if season %}
+    {%- from "zenodo_rdm/seasonal/" ~ season ~ ".html" import head %}
+    {{ head() }}
+  {%- endif %}
+{%- endblock head %}

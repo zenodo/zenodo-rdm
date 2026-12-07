@@ -19,7 +19,12 @@
         {% block page_header %}
           <div class="ui basic very padded segment">
             {%- block brand %}
-              {%- if config.THEME_LOGO %}
+              {%- set season = seasonal_theme() %}
+              {%- if season %}
+                {#- Seasonal theme logo (ZENODO_SEASONAL_THEME, see zenodo_rdm/seasonal/). -#}
+                {%- from "zenodo_rdm/seasonal/" ~ season ~ ".html" import logo %}
+                {{ logo(href="/", alt=_(config.THEME_SITENAME), wrapper_class="cover-logo") }}
+              {%- elif config.THEME_LOGO %}
                 <a href="/">
                   <img class="ui centered medium image"
                       src="{{ url_for('static', filename=config.THEME_LOGO) }}"
