@@ -179,12 +179,12 @@ def diff_comparison(comparison):
             if s_html:
                 suggested_items.append(f"<li>{s_html}</li>")
         current_html = (
-            f'<ul class="rel-ml-1">{"".join(current_items)}</ul>'
+            f'<ul class="m-0">{"".join(current_items)}</ul>'
             if current_items
             else "—"
         )
         suggested_html = (
-            f'<ul class="rel-ml-1">{"".join(suggested_items)}</ul>'
+            f'<ul class="m-0">{"".join(suggested_items)}</ul>'
             if suggested_items
             else "—"
         )
