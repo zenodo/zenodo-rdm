@@ -3,13 +3,15 @@
 """Zenodo files utilities."""
 
 import mimetypes
+import time
 import unicodedata
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import requests
-from flask import current_app, make_response, request
+from flask import current_app, make_response, redirect, request
 from invenio_files_rest.helpers import sanitize_mimetype
 from invenio_files_rest.storage.pyfs import pyfs_storage_factory
+from werkzeug.http import dump_options_header
 
 try:
     from invenio_xrootd.storage import EOSFileStorage as BaseFileStorage
@@ -139,6 +141,125 @@ class EOSFilesOffload(BaseFileStorage):
             return super().send_file(filename, **kwargs)
 
 
+class EOSGatewayError(Exception):
+    """Getting a download URL from the EOS HTTP gateway failed."""
+
+
+class EOSGatewayOffload(EOSFilesOffload):
+    """Redirect file downloads to the EOS HTTP gateway, with a read-only token."""
+
+    def _get_gateway_url(self, mimetype, disposition):
+        """Get the file's URL on the gateway, with a fresh token."""
+        config = current_app.config
+        gateway = config["ZENODO_EOS_GATEWAY_URL"].rstrip("/")
+        if not gateway:
+            raise EOSGatewayError("ZENODO_EOS_GATEWAY_URL is not set")
+        eos_path = "/" + urlsplit(self.fileurl).path.lstrip("/")
+        root = config["ZENODO_EOS_GATEWAY_ROOT_PATH"].rstrip("/")
+        if not eos_path.startswith(f"{root}/"):
+            raise EOSGatewayError(
+                f"EOS path {eos_path} is outside the gateway root {root}"
+            )
+
+        expires = int(time.time()) + config["ZENODO_EOS_GATEWAY_TOKEN_TTL"]
+        session = self._get_auth_session()
+        eos_resp = session.post(
+            f"{config['ZENODO_EOS_OFFLOAD_HTTPHOST']}/v1/eos/rest/gateway/token_cmd",
+            json={
+                "path": eos_path,
+                # EOS refuses "rx" tokens for files with "no permission!"
+                "permission": "r",
+                "expires": str(expires),
+                "allowtree": False,
+            },
+            timeout=5,
+        )
+        body = eos_resp.json() if eos_resp.ok else {}
+        token = body.get("stdOut", "").strip()
+        if body.get("retc") != "0" or not token.startswith("zteos64:"):
+            raise EOSGatewayError(
+                f"EOS token request failed "
+                f"with response code:{eos_resp.status_code} "
+                f" and error: {body.get('stdErr') or eos_resp.text}"
+            )
+
+        # The gateway sends these back as Content-Type and Content-Disposition.
+        # The gateway also sanitizes them, e.g. "text/html" is served as "text/plain",
+        # so even if a client overrides them there is no danger of abuse.
+        query = urlencode(
+            {
+                "response-content-type": mimetype,
+                "response-content-disposition": disposition,
+            },
+            quote_via=quote,
+        )
+        return f"{gateway}{eos_path[len(root) :]}?{query}&{token}"
+
+    def send_file(
+        self,
+        filename,
+        mimetype=None,
+        restricted=True,
+        checksum=None,
+        trusted=False,
+        chunk_size=None,
+        as_attachment=False,
+        **kwargs,
+    ):
+        """Send file."""
+        # No need to redirect HEAD requests to the gateway
+        if request.method == "HEAD":
+            return super().send_file(filename, **kwargs)
+
+        mimetype = mimetypes.guess_type(filename)[0]
+        if mimetype is not None:
+            mimetype = sanitize_mimetype(mimetype, filename=filename)
+
+        if mimetype is None:
+            mimetype = "application/octet-stream"
+
+        # Force Content-Disposition for application/octet-stream to prevent
+        # Content-Type sniffing (from invenio-files-rest). The gateway URL ends
+        # in ".../data", so inline needs the filename too, or browsers save the
+        # file as "data".
+        attachment = as_attachment or mimetype == "application/octet-stream"
+        disposition = dump_options_header(
+            "attachment" if attachment else "inline",
+            _filename_options(filename),
+        )
+
+        try:
+            url = self._get_gateway_url(mimetype, disposition)
+        except Exception as ex:
+            current_app.logger.exception(ex)
+            # fallback to the X-Accel-Redirect offload, or a normal download
+            return super().send_file(filename, as_attachment=as_attachment, **kwargs)
+
+        response = redirect(url)
+        # The URL carries a token, keep it out of caches
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+def _filename_options(filename):
+    """Content-Disposition filename options, RFC 5987 encoded for non-ASCII names."""
+    # see https://github.com/pallets/werkzeug/blob/main/src/werkzeug/utils.py#L456-L465
+    try:
+        filename.encode("ascii")
+    except UnicodeEncodeError:
+        simple = unicodedata.normalize("NFKD", filename)
+        simple = simple.encode("ascii", "ignore").decode("ascii")
+        # safe = RFC 5987 attr-char
+        quoted = quote(filename, safe="!#$&+-.^_`|~")
+        return {"filename": simple, "filename*": f"UTF-8''{quoted}"}
+    return {"filename": filename}
+
+
 def storage_factory(**kwargs):
     """Create custom storage factory to enable file offloading."""
     return pyfs_storage_factory(filestorage_class=EOSFilesOffload, **kwargs)
+
+
+def gateway_storage_factory(**kwargs):
+    """Create storage factory that redirects downloads to the EOS HTTP gateway."""
+    return pyfs_storage_factory(filestorage_class=EOSGatewayOffload, **kwargs)
