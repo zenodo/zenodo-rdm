@@ -122,7 +122,7 @@ class MetadataComparisonCheck(Check):
             "funding": metadata.get("funding", []),
         }
 
-    def run(self, record, config: CheckConfig, **kwargs):
+    def run(self, record, config: CheckConfig, state=None, **kwargs):
         """Run the metadata comparison check."""
 
         def get_updated_result(check_result, message, success):
@@ -171,7 +171,7 @@ class MetadataComparisonCheck(Check):
 
         try:
             status, result = run_compare_metadata_workflow(
-                pid_value, file_key, current_metadata
+                pid_value, file_key, current_metadata, state=state
             )
         except (RuntimeError, requests.ConnectionError, requests.HTTPError):
             msg = _("Metadata comparison service unavailable.")
@@ -182,9 +182,6 @@ class MetadataComparisonCheck(Check):
 
         if status == "error":
             msg = _("Error running the metadata comparison check. Please try again later.")
-            return get_updated_result(check_result, msg, False), {}
-        if status == "timeout":
-            msg = _("Metadata comparison service timed out, please try again.")
             return get_updated_result(check_result, msg, False), {}
 
         describes_file = result.get("describes_file")
