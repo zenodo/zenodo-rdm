@@ -1,6 +1,6 @@
 [project]
 name = "zenodo-rdm-app"
-version = "30.2.0rc1"
+version = "30.2.0rc2"
 authors = [
     { name = "CERN" }
 ]
