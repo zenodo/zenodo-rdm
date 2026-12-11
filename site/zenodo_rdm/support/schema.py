@@ -32,6 +32,7 @@ class SupportFormSchema(Schema):
     description = SanitizedUnicode(required=True)
     subject = fields.String(required=True)
     category = fields.String(required=True)
+    recordLink = SanitizedUnicode(validate=validate.Length(max=500))
     sysInfo = fields.Boolean()
     files = fields.List(fields.Raw(type="file"))
 
@@ -40,7 +41,7 @@ class SupportFormSchema(Schema):
         """Validates if a description is within the character limits."""
         if len(data) < min_length_config:
             raise ValidationError(
-                "Description length must be bigger than {} characters".format(
+                "Please describe your request in at least {} characters.".format(
                     min_length_config
                 )
             )
