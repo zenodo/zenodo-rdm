@@ -26,7 +26,10 @@ def form_json_data():
         "name": "John Doe",
         "email": "john_doe@invenio.org",
         "category": "file-modification",
-        "description": "Hi! I need some help with my record ...",
+        "description": (
+            "Hi! I need some help with my record. The file I uploaded is the wrong "
+            "version and I would like to replace it with the corrected one."
+        ),
         "subject": "Record file is wrong",
         "sysInfo": False,
         "files": [],
