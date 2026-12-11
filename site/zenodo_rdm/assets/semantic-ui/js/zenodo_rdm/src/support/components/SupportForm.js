@@ -15,6 +15,7 @@ import _set from "lodash/set";
 import CategoryDropdown from "./CategoryDropdown";
 import FileUploader from "./FileUploader";
 import AltchaField from "./AltchaField";
+import FaqSuggestions from "./FaqSuggestions";
 
 // TODO translations
 // TODO implement error notification
@@ -263,6 +264,7 @@ class SupportForm extends Component {
                 className="field flex rel-mt-1"
                 required
               />
+              <FaqSuggestions query={`${values.subject} ${values.description}`} />
               <TextAreaField
                 disabled={formDisabledForCategory}
                 label="How can we help?"
