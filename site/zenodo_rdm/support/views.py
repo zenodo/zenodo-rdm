@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2023 CERN
+# SPDX-FileCopyrightText: 2023-2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Implements the support view for ZenodoRDM."""
 
@@ -156,6 +156,18 @@ class ZenodoSupport(MethodView):
             browser_string = browser_client + " " + browser_version
             platform = user_agent.get("os", "")
             params["article"]["body"] += f"\n\nBrowser: {browser_string} OS: {platform}"
+
+        extra_fields_config = self.categories[data["category"]].get("extra_fields", [])
+        extra_lines = []
+        for extra_field in extra_fields_config:
+            if data["extra_fields"].get(extra_field["key"]):
+                extra_lines.append(
+                    f"{extra_field.get('label', extra_field['key'])}: {data['extra_fields'][extra_field['key']]}",
+                )
+        if extra_lines:
+            params["article"]["body"] = (
+                "\n".join(extra_lines) + "\n\n" + params["article"]["body"]
+            )
 
         new_ticket = self.client.ticket.create(params=params)
         return {
