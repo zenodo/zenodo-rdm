@@ -16,6 +16,7 @@ import CategoryDropdown from "./CategoryDropdown";
 import ExtraFields from "./ExtraFields";
 import FileUploader from "./FileUploader";
 import AltchaField from "./AltchaField";
+import FaqSuggestions from "./FaqSuggestions";
 
 // TODO translations
 // TODO implement error notification
@@ -266,6 +267,7 @@ class SupportForm extends Component {
                 className="eight wide field flex"
                 required
               />
+              <FaqSuggestions query={`${values.subject} ${values.description}`} />
               <TextField
                 disabled={formDisabledForCategory}
                 label="Subject"

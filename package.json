@@ -24,6 +24,7 @@
     "ajv": "^8.0.0",
     "altcha": "^3.5.0",
     "axios": "^1.7.7",
+    "damerau-levenshtein": "^1.0.8",
     "flightjs": "~1.5.1",
     "font-awesome": "~4.5.0",
     "formik": "^2.4.9",

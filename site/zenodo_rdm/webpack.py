@@ -23,6 +23,9 @@ theme = WebpackThemeBundle(
                 "zenodo-rdm-orcha-waitlist-banner": "./js/zenodo_rdm/src/orcha-waitlist-banner.js",
                 "image-previewer": "./less/zenodo_rdm/previewer/image-previewer.less",
             },
+            dependencies={
+                "damerau-levenshtein": "^1.0.8",
+            },
         ),
     },
 )
