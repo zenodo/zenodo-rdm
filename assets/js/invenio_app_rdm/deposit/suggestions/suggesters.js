@@ -132,3 +132,16 @@ registerSuggester({
       )
     ),
 });
+
+
+const JOURNAL_PATH = "custom_fields.journal:journal";
+
+[
+  ["journal_name", "title", "Journal title"],
+  ["journal_issn", "issn", "ISSN"],
+  ["journal_volume", "volume", "Volume"],
+  ["journal_issue", "issue", "Issue"],
+  ["journal_pages", "pages", "Pages"],
+].forEach(([field, key, label]) =>
+  registerSuggester({ field, fieldPath: `${JOURNAL_PATH}.${key}`, label })
+);
