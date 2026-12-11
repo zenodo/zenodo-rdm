@@ -13,6 +13,7 @@ import _remove from "lodash/remove";
 import _set from "lodash/set";
 
 import CategoryDropdown from "./CategoryDropdown";
+import ExtraFields from "./ExtraFields";
 import FileUploader from "./FileUploader";
 import AltchaField from "./AltchaField";
 
@@ -40,7 +41,9 @@ function formikToFormData(values) {
   // Append each key/value pair to formData
   Object.keys(values).forEach((key) => {
     let currentValue = values[key];
-    if (Array.isArray(currentValue)) {
+    if (key === "extraFields") {
+      formData.append("extra_fields", JSON.stringify(currentValue));
+    } else if (Array.isArray(currentValue)) {
       currentValue.forEach((val) => {
         formData.append(key, val);
       });
@@ -155,6 +158,7 @@ class SupportForm extends Component {
       sysInfo: false,
       files: [],
       altcha: "",
+      extraFields: initialValues.extraFields || {},
     };
 
     const sysInfo = `Browser: ${userBrowser} Operating System: ${userPlatform}`;
@@ -262,6 +266,10 @@ class SupportForm extends Component {
                 fluid={false}
                 className="field flex rel-mt-1"
                 required
+              />
+              <ExtraFields
+                fields={activeCategory?.extra_fields}
+                disabled={formDisabledForCategory}
               />
               <TextAreaField
                 disabled={formDisabledForCategory}
