@@ -26,6 +26,31 @@ from zammad_py import ZammadAPI
 
 from .schema import SupportFormSchema
 
+DOI_REGEX = re.compile(r"^(?:doi:\s*)?(10\.\d{4,9}/\S+)$", re.IGNORECASE)
+RECORD_ID_REGEX = re.compile(r"^\d+$")
+URL_REGEX = re.compile(r"^https?://\S+$", re.IGNORECASE)
+# A host and path without the scheme, e.g. "zenodo.org/records/123".
+SCHEMELESS_URL_REGEX = re.compile(r"^(?:www\.)?[\w-]+(?:\.[\w-]+)+/\S*$")
+
+
+def record_link_url(value, site_url):
+    """Return a URL for a record link entered by a user, or None.
+
+    Accepts a full URL, a DOI (with or without the "doi:" prefix), a record
+    id or a URL without its scheme.
+    """
+    value = value.strip()
+    if URL_REGEX.match(value):
+        return value
+    doi = DOI_REGEX.match(value)
+    if doi:
+        return f"https://doi.org/{doi.group(1)}"
+    if RECORD_ID_REGEX.match(value):
+        return f"{site_url.rstrip('/')}/records/{value}"
+    if SCHEMELESS_URL_REGEX.match(value):
+        return f"https://{value}"
+    return None
+
 
 class ZenodoSupport(MethodView):
     """Zenodo support view."""
@@ -156,6 +181,19 @@ class ZenodoSupport(MethodView):
             browser_string = browser_client + " " + browser_version
             platform = user_agent.get("os", "")
             params["article"]["body"] += f"\n\nBrowser: {browser_string} OS: {platform}"
+
+        # The record link is put first, so it is the first thing support sees.
+        # When the user gave a DOI or a record id, add a URL to it.
+        record_link = (data.get("recordLink") or "").strip()
+        if record_link:
+            url = record_link_url(
+                record_link, current_app.config.get("SITE_UI_URL", "https://zenodo.org")
+            )
+            if url and url != record_link:
+                record_link = f"{record_link} - {url}"
+            params["article"]["body"] = (
+                f"Record link: {record_link}\n\n{params['article']['body']}"
+            )
 
         new_ticket = self.client.ticket.create(params=params)
         return {

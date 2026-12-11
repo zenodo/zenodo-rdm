@@ -32,6 +32,7 @@ class SupportFormSchema(Schema):
     description = SanitizedUnicode(required=True)
     subject = fields.String(required=True)
     category = fields.String(required=True)
+    recordLink = SanitizedUnicode(validate=validate.Length(max=500))
     sysInfo = fields.Boolean()
     files = fields.List(fields.Raw(type="file"))
 

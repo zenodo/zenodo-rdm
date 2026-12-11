@@ -151,6 +151,7 @@ class SupportForm extends Component {
       name: name,
       category: initialValues.category || "",
       subject: initialValues.subject || "",
+      recordLink: "",
       description: initialValues.description || "",
       sysInfo: false,
       files: [],
@@ -269,6 +270,14 @@ class SupportForm extends Component {
                 fluid={false}
                 className="field flex rel-mt-1"
                 required
+              />
+              <TextField
+                disabled={formDisabledForCategory}
+                label="Link or DOI"
+                fieldPath="recordLink"
+                placeholder="Record or community concerned, e.g. https://zenodo.org/records/1234567 or 10.5281/zenodo.1234567"
+                fluid={false}
+                className="field flex"
               />
               <TextAreaField
                 disabled={formDisabledForCategory}
