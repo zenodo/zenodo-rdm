@@ -4,10 +4,11 @@
 
 from functools import partial
 
-from flask import request
+from flask import current_app, request
 from flask_login import current_user
 from invenio_rdm_records.resources.config import RDMSearchRequestArgsSchema
 from invenio_rdm_records.services.config import RDMSearchOptions
+from invenio_rdm_records.services.sort import VerifiedRecordsSortParam
 from invenio_records_resources.services.records.params.base import ParamInterpreter
 from marshmallow import ValidationError, fields, pre_load, validates
 
@@ -75,13 +76,83 @@ class LegacyTypeSubtypeParam(ParamInterpreter):
         return search
 
 
+VERIFIED_OR_OWN_RECORD_SCRIPT = """
+boolean isVerified = doc['parent.is_verified'].size() > 0
+    && doc['parent.is_verified'].value;
+boolean isOwnRecord = doc['parent.access.owned_by.user'].size() > 0
+    && doc['parent.access.owned_by.user'].value == params.user_id;
+if (isVerified || isOwnRecord) {
+    return 1;
+}
+return 0;
+"""
+
+
+def verified_or_own_record_sort(user_id):
+    """Build a sort that puts verified records and the user's own records first."""
+    script = {
+        "source": VERIFIED_OR_OWN_RECORD_SCRIPT,
+        "params": {"user_id": str(user_id)},
+    }
+    return {"_script": {"type": "number", "order": "desc", "script": script}}
+
+
+def is_unverified_user(identity):
+    """Check if the identity is a logged-in user who is not verified yet."""
+    user = getattr(identity, "user", None)
+    if user is None or not user.is_authenticated:
+        return False
+    return user.verified_at is None
+
+
+class VerifiedOrOwnRecordsSortParam(VerifiedRecordsSortParam):
+    """Sort verified records first, together with the user's own records.
+
+    Anonymous visitors and verified users get the same order as
+    ``VerifiedRecordsSortParam``: verified records first, then the rest.
+
+    A logged-in user who is not verified yet also gets their own records in the
+    first group. Inside each group, the sort option the user picked decides the
+    order, so their records are placed like any verified record.
+    """
+
+    def apply(self, identity, search, params):
+        """Evaluate the sort parameter on the search."""
+        if not self._puts_own_records_first(identity):
+            return super().apply(identity, search, params)
+
+        sort_fields = self._compute_sort_fields(params)
+        first_group = verified_or_own_record_sort(identity.user.id)
+        return search.sort(first_group, *sort_fields)
+
+    def _puts_own_records_first(self, identity):
+        """Check if the user's own records go in the first group."""
+        sort_by_verified = current_app.config["RDM_SEARCH_SORT_BY_VERIFIED"]
+        if not sort_by_verified or not self.config.verified_sorting_enabled:
+            return False
+        return is_unverified_user(identity)
+
+
+def use_own_records_sort(params_interpreters):
+    """Return the interpreters with ``VerifiedRecordsSortParam`` replaced by ours."""
+    result = []
+    for interpreter in params_interpreters:
+        if interpreter is VerifiedRecordsSortParam:
+            result.append(VerifiedOrOwnRecordsSortParam)
+        else:
+            result.append(interpreter)
+    return result
+
+
 class ZenodoSearchOptions(RDMSearchOptions):
     """Zenodo search options class.
 
-    We override to add legacy search parameters.
+    We override to add legacy search parameters, and to sort the user's own
+    records together with the verified ones.
     """
 
-    params_interpreters_cls = RDMSearchOptions.params_interpreters_cls + [
+    params_interpreters_cls = [
+        *use_own_records_sort(RDMSearchOptions.params_interpreters_cls),
         LegacyCommunitiesParam,
         LegacyTypeSubtypeParam,
     ]
