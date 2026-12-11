@@ -4,11 +4,13 @@
 
 from functools import partial
 
-from flask import request
+from flask import current_app, request
 from flask_login import current_user
 from invenio_rdm_records.resources.config import RDMSearchRequestArgsSchema
 from invenio_rdm_records.services.config import RDMSearchOptions
 from invenio_records_resources.services.records.params.base import ParamInterpreter
+from invenio_records_resources.services.records.params.sort import SortParam
+from invenio_search.engine import dsl
 from marshmallow import ValidationError, fields, pre_load, validates
 
 
@@ -75,15 +77,52 @@ class LegacyTypeSubtypeParam(ParamInterpreter):
         return search
 
 
+SORT_BOOST = 10_000
+
+
+def has_default_sort(identity):
+    """Check if the identity gets the default sort."""
+    user = getattr(identity, "user", None)
+    if user is None or not user.is_authenticated:
+        return True
+    return user.verified_at is not None
+
+
+class ZenodoSortParam(SortParam):
+    """Zenodo sort parameter."""
+
+    def apply(self, identity, search, params):
+        """Evaluate the sort parameter on the search."""
+        sort_by_verified = current_app.config["RDM_SEARCH_SORT_BY_VERIFIED"]
+        if not sort_by_verified or has_default_sort(identity):
+            return search
+
+        is_verified = dsl.Q("term", **{"parent.is_verified": True})
+        is_owner = dsl.Q("term", **{"parent.access.owned_by.user": identity.user.id})
+        sort_boost = dsl.Q(
+            "constant_score", filter=is_verified | is_owner, boost=SORT_BOOST
+        )
+
+        query = search.query.to_dict()
+        sort_fields = self._compute_sort_fields(params)
+        if "_score" in sort_fields:
+            search.query = dsl.Q("bool", must=[query], should=[sort_boost])
+        else:
+            search.query = dsl.Q("bool", filter=[query], should=[sort_boost])
+
+        return search.sort("_score", *sort_fields)
+
+
 class ZenodoSearchOptions(RDMSearchOptions):
     """Zenodo search options class.
 
-    We override to add legacy search parameters.
+    We override to add legacy search parameters and sorting.
     """
 
     params_interpreters_cls = RDMSearchOptions.params_interpreters_cls + [
         LegacyCommunitiesParam,
         LegacyTypeSubtypeParam,
+        ZenodoSortParam,
     ]
 
 
