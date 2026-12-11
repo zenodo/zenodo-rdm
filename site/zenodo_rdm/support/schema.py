@@ -40,7 +40,7 @@ class SupportFormSchema(Schema):
         """Validates if a description is within the character limits."""
         if len(data) < min_length_config:
             raise ValidationError(
-                "Description length must be bigger than {} characters".format(
+                "Please describe your request in at least {} characters.".format(
                     min_length_config
                 )
             )

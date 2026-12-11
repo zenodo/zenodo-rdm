@@ -24,7 +24,10 @@ def form_json_data():
         "name": "John Doe",
         "email": "john_doe@invenio.org",
         "category": "file-modification",
-        "description": "Hi! I need some help with my record ...",
+        "description": (
+            "Hi! I need some help with my record. The file I uploaded is the wrong "
+            "version and I would like to replace it with the corrected one."
+        ),
         "subject": "Record file is wrong",
         "sysInfo": False,
         "files": [],
@@ -74,3 +77,4 @@ def test_form_validation_invalid_required_fields(form_json_data, support_view):
     invalid_data = {**form_json_data, "name": None}
     with pytest.raises(ValidationError):
         support_view.validate_form(invalid_data)
+

@@ -172,6 +172,13 @@ class SupportForm extends Component {
       return (
         <Message success>
           <MessageHeader>{responseData.message}</MessageHeader>
+          <p>
+            Response times are currently longer than usual and may extend to several
+            weeks. To help us process your request as quickly as possible, please do not
+            submit it again, and reply to our emails only if you have new information to
+            add. Any reply, including a simple thank you, re-opens the request and
+            returns it to the end of the queue.
+          </p>
           <p>The content of your message is:</p>
           <ul>
             <li>
@@ -267,6 +274,14 @@ class SupportForm extends Component {
                 disabled={formDisabledForCategory}
                 label="How can we help?"
                 fieldPath="description"
+                placeholder={
+                  "Include everything we need to act on your request in this one message:\n" +
+                  "- Links to the records, communities or pages concerned, and their DOIs\n" +
+                  "- The exact error message and error identifier, if shown\n" +
+                  "- The steps you took and what you expected to happen\n" +
+                  "- Screenshots or other evidence (attach them below)"
+                }
+                rows={8}
                 className="field flex"
                 required
               />
