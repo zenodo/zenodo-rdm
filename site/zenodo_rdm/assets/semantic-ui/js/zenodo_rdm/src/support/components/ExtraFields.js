@@ -22,7 +22,6 @@ export default function ExtraFields({ fields, disabled }) {
           fieldPath={`extraFields.${field.key}`}
           required={field.required}
           disabled={disabled}
-          fluid={false}
           className="field flex"
         />
       ))}
