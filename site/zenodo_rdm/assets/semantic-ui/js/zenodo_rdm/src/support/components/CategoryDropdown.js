@@ -19,6 +19,7 @@ class CategoryDropdown extends Component {
 
     onCategoryChange(activeCategory);
     formikProps.form.setFieldValue("category", data.value);
+    formikProps.form.setFieldValue("extraFields", {});
   };
 
   render() {

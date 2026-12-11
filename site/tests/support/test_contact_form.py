@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Test support contact form."""
 
+import json
+
 import pytest
 from marshmallow import ValidationError
 
@@ -9,7 +11,7 @@ from zenodo_rdm.support.views import ZenodoSupport
 
 
 @pytest.fixture
-def support_view():
+def support_view(test_app):
     return ZenodoSupport()
 
 
@@ -36,7 +38,8 @@ def test_form_validation_valid(form_json_data, support_view, test_app):
     validated_data = support_view.validate_form(form_json_data)
     assert validated_data
     assert isinstance(validated_data, dict)
-    assert validated_data == form_json_data
+    # "file-modification" has no extra_fields declared
+    assert validated_data == {**form_json_data, "extra_fields": {}}
 
 
 def test_form_validation_invalid_unknown_fields(form_json_data, support_view):
@@ -74,3 +77,102 @@ def test_form_validation_invalid_required_fields(form_json_data, support_view):
     invalid_data = {**form_json_data, "name": None}
     with pytest.raises(ValidationError):
         support_view.validate_form(invalid_data)
+
+
+def test_form_validation_extra_fields_required_missing(form_json_data, support_view):
+    """Tests a category with a required extra field that's missing."""
+    invalid_data = {**form_json_data, "category": "personal-data-report"}
+    with pytest.raises(ValidationError):
+        support_view.validate_form(invalid_data)
+
+
+def test_form_validation_extra_fields_link_multiple(
+    form_json_data, support_view, test_app
+):
+    """Tests the link extra field accepts multiple comma-separated values."""
+    site_url = test_app.config.get("SITE_UI_URL", "https://zenodo.org").rstrip("/")
+    data = {
+        **form_json_data,
+        "category": "personal-data-report",
+        "extra_fields": json.dumps({"link": "123456, 10.5281/zenodo.123"}),
+    }
+    validated_data = support_view.validate_form(data)
+    assert validated_data["extra_fields"]["link"] == (
+        f"123456 - {site_url}/records/123456"
+        ", 10.5281/zenodo.123 - https://doi.org/10.5281/zenodo.123"
+    )
+
+
+def test_form_validation_extra_fields_link_invalid(form_json_data, support_view):
+    """Tests an unrecognizable link value fails validation."""
+    data = {
+        **form_json_data,
+        "category": "personal-data-report",
+        "extra_fields": json.dumps({"link": "not a valid link"}),
+    }
+    with pytest.raises(ValidationError):
+        support_view.validate_form(data)
+
+
+def test_form_validation_extra_fields_link_one_invalid_among_valid(
+    form_json_data, support_view
+):
+    """Tests one invalid entry fails validation even if others are valid."""
+    data = {
+        **form_json_data,
+        "category": "personal-data-report",
+        "extra_fields": json.dumps({"link": "123456, not a valid link"}),
+    }
+    with pytest.raises(ValidationError):
+        support_view.validate_form(data)
+
+
+def test_form_validation_extra_fields_junk_only_required(form_json_data, support_view):
+    """Tests a required link made only of separators still fails as required."""
+    data = {
+        **form_json_data,
+        "category": "personal-data-report",
+        "extra_fields": json.dumps({"link": ",,,"}),
+    }
+    with pytest.raises(ValidationError):
+        support_view.validate_form(data)
+
+
+def test_form_validation_extra_fields_ignored_for_other_categories(
+    form_json_data, support_view
+):
+    """Tests extra fields not declared for a category are dropped, not errored."""
+    data = {
+        **form_json_data,
+        "category": "file-modification",
+        "extra_fields": json.dumps({"link": "123456"}),
+    }
+    validated_data = support_view.validate_form(data)
+    assert validated_data["extra_fields"] == {}
+
+
+def test_form_validation_extra_fields_optional_can_be_empty(
+    form_json_data, support_view
+):
+    """Tests an optional extra field can be left empty."""
+    data = {
+        **form_json_data,
+        "category": "access-blocked-403",
+        "extra_fields": json.dumps({"reference_id": "abc123", "timestamp": ""}),
+    }
+    validated_data = support_view.validate_form(data)
+    assert validated_data["extra_fields"]["reference_id"] == "abc123"
+    assert validated_data["extra_fields"]["timestamp"] == ""
+
+
+def test_form_validation_extra_fields_required_among_multiple(
+    form_json_data, support_view
+):
+    """Tests a missing required field fails even when others are optional."""
+    data = {
+        **form_json_data,
+        "category": "access-blocked-403",
+        "extra_fields": json.dumps({"timestamp": "2026-01-01"}),
+    }
+    with pytest.raises(ValidationError):
+        support_view.validate_form(data)

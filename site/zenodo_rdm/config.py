@@ -109,6 +109,9 @@ SUPPORT_ISSUE_CATEGORIES = [
         "key": "problem-report",
         "title": "Report bug or problem",
         "description": "Please provide direct links to pages and screenshots if possible. Include the <strong>error identifier</strong> if shown.",
+        "extra_fields": [
+            {"key": "error_id", "label": "Error identifier", "required": False},
+        ],
     },
     {
         "key": "personal-data-report",
@@ -117,9 +120,12 @@ SUPPORT_ISSUE_CATEGORIES = [
             "<p>Please provide the following information:</p>"
             "<ul>"
             "<li><strong>Link:</strong> A direct link to the record containing personal data.</li>"
-            "<li><strong>Reason:</strong> A description of where the personal data appears.</li>"
+            "<li><strong>Reason:</strong> A description of where the personal data appears (which file and line, if applicable).</li>"
             "</ul>"
         ),
+        "extra_fields": [
+            {"key": "link", "label": "Record link or DOI", "required": True},
+        ],
     },
     {
         "key": "spam-report",
@@ -131,6 +137,9 @@ SUPPORT_ISSUE_CATEGORIES = [
             "<li><strong>Reason:</strong> A short description of why the record is spam.</li>"
             "</ul>"
         ),
+        "extra_fields": [
+            {"key": "link", "label": "Record link or DOI", "required": True},
+        ],
     },
     {
         "key": "take-down",
@@ -138,6 +147,9 @@ SUPPORT_ISSUE_CATEGORIES = [
         "description": (
             "Please provide a direct link to the record or community to request us to take down. Please specify the reason for the take-down (e.g. copyright infringement, plagiarism, fraud, or similar)."
         ),
+        "extra_fields": [
+            {"key": "link", "label": "Record link or DOI", "required": True},
+        ],
     },
     {
         "key": "ownership-transfer",
@@ -151,6 +163,9 @@ SUPPORT_ISSUE_CATEGORIES = [
             "</ul>"
             "</div>"
         ),
+        "extra_fields": [
+            {"key": "link", "label": "Record link or DOI", "required": True},
+        ],
     },
     {
         "key": "access-blocked-403",
@@ -167,6 +182,10 @@ SUPPORT_ISSUE_CATEGORIES = [
             "</ul>"
             "</div>"
         ),
+        "extra_fields": [
+            {"key": "reference_id", "label": "Reference ID", "required": True},
+            {"key": "timestamp", "label": "Timestamp", "required": False},
+        ],
     },
 ]
 

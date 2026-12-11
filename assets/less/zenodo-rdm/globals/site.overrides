@@ -69,6 +69,8 @@ a.inverted {
 #contact-page {
 
   .field.flex {
+    flex-wrap: wrap;
+
     @media screen and (max-width: @largestMobileScreen) {
       display: block;
       width: 100% !important;
@@ -77,7 +79,8 @@ a.inverted {
     label {
       min-width: 10rem;
 
-      + div {
+      + div,
+      + textarea {
         flex: 1 1 0;
       }
     }
@@ -85,8 +88,27 @@ a.inverted {
     .toggle {
       text-align: left;
     }
+
+    // Force TextField's validation error onto its own line below the input
+    > .label {
+      margin-left: 10rem;
+
+      @media screen and (max-width: @largestMobileScreen) {
+        flex-basis: 100%;
+        margin-left: 0;
+      }
+    }
   }
-  
+
+  // Align TextAreaField's validation errors with TextField
+  .invenio-text-area-field > .label {
+    margin-left: 10rem;
+
+    @media screen and (max-width: @largestMobileScreen) {
+      margin-left: 0;
+    }
+  }
+
   .label-padding {
     padding-left: 10rem;
 
