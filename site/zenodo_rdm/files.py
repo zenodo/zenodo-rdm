@@ -96,7 +96,16 @@ class EOSFilesOffload(BaseFileStorage):
             except Exception as ex:
                 current_app.logger.exception(ex)
                 # fallback to normal file download
-                return super().send_file(filename, **kwargs)
+                return super().send_file(
+                    filename,
+                    mimetype=mimetype,
+                    restricted=restricted,
+                    checksum=checksum,
+                    trusted=trusted,
+                    chunk_size=chunk_size,
+                    as_attachment=as_attachment,
+                    **kwargs,
+                )
 
             response.headers["X-Accel-Buffering"] = "yes"
             response.headers["X-Accel-Limit-Rate"] = "off"
@@ -138,7 +147,16 @@ class EOSFilesOffload(BaseFileStorage):
             response.headers["X-XSS-Protection"] = "1; mode=block"
             return response
         else:
-            return super().send_file(filename, **kwargs)
+            return super().send_file(
+                filename,
+                mimetype=mimetype,
+                restricted=restricted,
+                checksum=checksum,
+                trusted=trusted,
+                chunk_size=chunk_size,
+                as_attachment=as_attachment,
+                **kwargs,
+            )
 
 
 class EOSGatewayError(Exception):
@@ -207,9 +225,18 @@ class EOSGatewayOffload(EOSFilesOffload):
         **kwargs,
     ):
         """Send file."""
+        send_kwargs = dict(
+            mimetype=mimetype,
+            restricted=restricted,
+            checksum=checksum,
+            trusted=trusted,
+            chunk_size=chunk_size,
+            as_attachment=as_attachment,
+            **kwargs,
+        )
         # No need to redirect HEAD requests to the gateway
         if request.method == "HEAD":
-            return super().send_file(filename, **kwargs)
+            return super().send_file(filename, **send_kwargs)
 
         mimetype = mimetypes.guess_type(filename)[0]
         if mimetype is not None:
@@ -233,7 +260,7 @@ class EOSGatewayOffload(EOSFilesOffload):
         except Exception as ex:
             current_app.logger.exception(ex)
             # fallback to the X-Accel-Redirect offload, or a normal download
-            return super().send_file(filename, as_attachment=as_attachment, **kwargs)
+            return super().send_file(filename, **send_kwargs)
 
         response = redirect(url)
         # The URL carries a token, keep it out of caches
