@@ -5,11 +5,12 @@
 import mimetypes
 import time
 import unicodedata
+from io import BytesIO
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import requests
 from flask import current_app, make_response, redirect, request
-from invenio_files_rest.helpers import sanitize_mimetype
+from invenio_files_rest.helpers import sanitize_mimetype, send_stream
 from invenio_files_rest.storage.pyfs import pyfs_storage_factory
 from werkzeug.http import dump_options_header
 
@@ -80,11 +81,31 @@ class EOSFilesOffload(BaseFileStorage):
         **kwargs,
     ):
         """Send file."""
-        # No need to proxy HEAD requests to EOS
+        if request.method == "HEAD":
+            # Size, checksum and mtime come from the database. Opening the file
+            # on EOS only to drop the body holds the request's transaction open
+            # for the whole XRootD round trip.
+            md5 = (
+                checksum.split(":", 1)[1]
+                if checksum and checksum.startswith("md5:")
+                else None
+            )
+            return send_stream(
+                BytesIO(),
+                filename,
+                self._size,
+                self._modified,
+                mimetype=mimetype,
+                restricted=restricted,
+                etag=checksum,
+                content_md5=md5,
+                chunk_size=chunk_size,
+                trusted=trusted,
+                as_attachment=as_attachment,
+            )
 
         should_offload = (
-            request.method != "HEAD"
-            and current_app.config["ZENODO_EOS_OFFLOAD_ENABLED"]
+            current_app.config["ZENODO_EOS_OFFLOAD_ENABLED"]
             and current_app.config["FILES_REST_XSENDFILE_ENABLED"]
         )
 
