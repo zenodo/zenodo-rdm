@@ -409,7 +409,7 @@ class DraftExtraFormatsResource(FileResource):
         else:
             service = self.service.files
         item = service.get_file_content(g.identity, pid_value, mimetype)
-        return item.send_file(), 200
+        return item.send_file()
 
     @request_view_args
     def put(self):
@@ -506,7 +506,7 @@ class RecordExtraFormatsResource(FileResource):
         if record.files.enabled is False:
             abort(404)
         item = self.service.files.get_file_content(g.identity, pid_value, key)
-        return item.send_file(), 200
+        return item.send_file()
 
     @request_view_args
     def search(self):
