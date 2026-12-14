@@ -107,5 +107,5 @@
     "postinstall": "patch-package",
     "start": "NODE_PRESERVE_SYMLINKS=1 rspack --mode development --watch --config ./build/rspack.config.js"
   },
-  "version": "4.2.6"
+  "version": "4.2.10"
 }
