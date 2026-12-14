@@ -74,6 +74,17 @@ class MetadataComparisonCheck(Check):
         text = bleach.clean(value, tags=[], attributes=[], strip=True)
         return " ".join(html.unescape(text).split())
 
+    def _resolve_affiliation_name(self, record, affiliation):
+        """Return an affiliation's name, resolving vocabulary ids read-only."""
+        name = affiliation.get("name")
+        if name:
+            return name
+        aff_id = affiliation.get("id")
+        if not aff_id:
+            return None
+        resolved = record.relations.creator_affiliations.resolve(aff_id)
+        return resolved.get("name") if resolved else None
+
     def _extract_metadata(self, record):
         """Extract a flat metadata dict from the record for the comparison workflow."""
         metadata = record.get("metadata", {})
@@ -98,7 +109,9 @@ class MetadataComparisonCheck(Check):
             )
             affiliations = c.get("affiliations") or []
             affiliation_names = [
-                aff_name for aff in affiliations if (aff_name := aff.get("name"))
+                aff_name
+                for aff in affiliations
+                if (aff_name := self._resolve_affiliation_name(record, aff))
             ]
             creators.append(
                 {"name": name, "orcid": orcid, "affiliations": affiliation_names}
@@ -162,7 +175,9 @@ class MetadataComparisonCheck(Check):
             return get_updated_result(check_result, msg, False), {}
 
         file_key = file_keys[0]
-        if not (files.mimetypes[0] == "application/pdf" and file_key.lower().endswith(".pdf")):
+        file_mimetypes = files.mimetypes
+        is_pdf = file_mimetypes and file_mimetypes[0] == "application/pdf"
+        if not (is_pdf and file_key.lower().endswith(".pdf")):
             msg = _("Metadata check only supports PDF files.")
             return get_updated_result(check_result, msg, False), {}
 
