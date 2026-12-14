@@ -328,15 +328,9 @@ class SupportForm extends Component {
                       : "Sorry, an error prevented the support ticket from being created"}
                   </MessageHeader>
                   <p>
-                    {errorStatus === 400 ? (
-                      "Please fix the validation errors indicated above."
-                    ) : (
-                      <>
-                        We kindly ask you to send an email to{" "}
-                        <a href="mailto:support@zenodo.org">support@zenodo.org</a> with
-                        the same information as in the form above.
-                      </>
-                    )}
+                    {errorStatus === 400
+                      ? "Please fix the validation errors indicated above."
+                      : "Please keep a copy of the information you entered in the form above and try again later."}
                   </p>
                 </Message>
               )}
