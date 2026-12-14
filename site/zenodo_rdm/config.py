@@ -43,6 +43,14 @@ SUPPORT_ZAMMAD_HTTPTOKEN = "changeme"
 # Support form categories
 SUPPORT_ISSUE_CATEGORIES = [
     {
+        "key": "partnerships",
+        "title": "Partnerships and outreach",
+        "description": (
+            "<p>For organisations: journals, conferences or institutions planning to use Zenodo; bulk uploads or migrations; integrations; research about Zenodo, talks and press.</p>"
+            "<p>Tell us who you are, what you plan, and how many records. We don't reply to sales offers.</p>"
+        ),
+    },
+    {
         "key": "record-deletion",
         "title": "Delete a record",
         "description": (
@@ -61,18 +69,19 @@ SUPPORT_ISSUE_CATEGORIES = [
         "key": "user-deletion",
         "title": "Delete account",
         "description": (
-            "Please make sure you <strong>log in before you send the request</strong>. If you have uploaded any records or created any communities, please specify to who these should be transferred."
+            "Please make sure you <strong>log in before you send the request</strong>."
         ),
     },
     {
         "key": "feature-request",
-        "title": "Feedback/Feature request",
-        "description": "",
-    },
-    {
-        "key": "general-inquiry",
-        "title": "General inquiry",
-        "description": "",
+        "title": "Suggest a feature",
+        "description": (
+            "<p>Is this a feature request or a different problem?</p>"
+            "<ul>"
+            "<li>If something is broken or not working as you expect: please use the <strong>Report a bug</strong> category.</li>"
+            "<li>If you found a security issue, spam content, or have a request about a specific record or account: please select the <strong>matching category</strong>.</li>"
+            "</ul>"
+        ),
     },
     {
         "key": "file-modification",
@@ -101,13 +110,27 @@ SUPPORT_ISSUE_CATEGORIES = [
         "form_disabled": True,
     },
     {
+        "key": "account-login",
+        "title": "Account and login problems",
+        "description": (
+            '<p>Before writing, try <a href="https://support.zenodo.org/help/en-gb/22/207">resetting your password</a> and <a href="https://support.zenodo.org/help/en-gb/22/46">resending the confirmation email</a>.'
+            "<p>Use this if your account is blocked or restricted, you still can't log in, or an ORCID or GitHub login is linked to the wrong account. If possible, submit the ticket with the email on your account."
+        ),
+    },
+    {
         "key": "security-report",
-        "title": "Report a security issue",
-        "description": "Please provide as detailed information as possible.",
+        "title": "Report a security vulnerability",
+        "description": (
+            "<p>Please provide as detailed information as possible for a security report. Before submitting, please make sure this is the right category (you found a vulnerability in Zenodo).</p>"
+            "<ul>"
+            "<li>If your ticket is concerned with personal data exposed in a record, please select the <strong>personal data exposure</strong> category instead.</li>"
+            "<li>For spam or abuse, please use the <strong>spam</strong> category.</li>"
+            "<li>For general bugs, select the <strong>report a bug</strong> category.</li>"
+        ),
     },
     {
         "key": "problem-report",
-        "title": "Report bug or problem",
+        "title": "Report a bug",
         "description": "Please provide direct links to pages and screenshots if possible. Include the <strong>error identifier</strong> if shown.",
     },
     {
@@ -136,7 +159,12 @@ SUPPORT_ISSUE_CATEGORIES = [
         "key": "take-down",
         "title": "Take-down notice",
         "description": (
-            "Please provide a direct link to the record or community to request us to take down. Please specify the reason for the take-down (e.g. copyright infringement, plagiarism, fraud, or similar)."
+            "<p>Content uploaded by someone else: copyright, plagiarism, fraud, duplicates. To delete your own record, see Delete a record.</p>"
+            "<p> For take-down requests, please provide the following information:</p>"
+            "<ul>"
+            "<li><strong>Link:</strong> A direct link to the record or community to request us to take down.</li>"
+            "<li><strong>Reason:</strong> A short description of the reason for the take-down.</li>"
+            "</ul>"
         ),
     },
     {
