@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2023 CERN
+# SPDX-FileCopyrightText: 2023-2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Implements the support view for ZenodoRDM."""
 
@@ -42,11 +42,18 @@ class ZenodoSupport(MethodView):
     def get(self):
         """Renders the support template."""
         valid_referrer = current_app.config["SUPPORT_VALID_REFERRER"]
+
         blocked_ref = request.args.get("ref", "")
         has_valid_ref = bool(re.fullmatch(r"[0-9a-f]{32}", blocked_ref))
+
+        # Links from the FAQ do not include referrer information,
+        # but they do specify a source.
+        is_from_faq = request.args.get("source") == "faq"
+
         if valid_referrer is not None and request.referrer != valid_referrer:
-            if not has_valid_ref:
+            if not (has_valid_ref or is_from_faq):
                 return redirect(valid_referrer)
+
         # Blocked users coming from the 403 page can't log in,
         # so no need to show the login box
         hide_login = has_valid_ref
