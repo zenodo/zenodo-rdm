@@ -18,6 +18,8 @@ dependencies = [
     "uwsgitop>=0.11",
     "uwsgi-tools>=1.1.1",
     "invenio-records-resources",
+    "invenio-rdm-records",
+    "invenio-requests",
     "invenio-vcs>=0.4.0,<1.0.0",
 ]
 
@@ -27,7 +29,10 @@ zenodo-legacy = { workspace = true }
 invenio-swh = { git = "https://github.com/inveniosoftware/invenio-swh", rev = "v0.13.5" }
 # User profile fixes
 invenio-records-resources = { git = "https://github.com/inveniosoftware/invenio-records-resources", branch = "fix-read-many" }
-invenio-app-rdm = { git = "https://github.com/inveniosoftware/invenio-app-rdm", branch = "feature/orcha" }
+# Local development packages
+invenio-rdm-records  = { git = "https://github.com/olivergeneser/invenio-rdm-records", branch = "ownership-transfer" }
+invenio-app-rdm =  { git = "https://github.com/olivergeneser/invenio-app-rdm", branch = "ownership-transfer" }
+invenio-requests =  { git = "https://github.com/olivergeneser/invenio-requests", branch = "ownership-transfer" }
 
 [tool.uv.workspace]
 members = [

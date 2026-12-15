@@ -5,6 +5,8 @@
 from invenio_administration.permissions import administration_permission
 from invenio_search.api import dsl
 
+from .ownership_transfer.requests import ZenodoOwnershipTransfer
+from .ownership_transfer.schemas import ZenodoUserPreferencesSchema
 from .params import ZenodoArgsSchema, ZenodoSearchOptions
 from .redirector import (
     communities_detail_view_function,
@@ -187,28 +189,6 @@ SUPPORT_ISSUE_CATEGORIES = [
             "<li><strong>Link:</strong> A direct link to the record or community to request us to take down.</li>"
             "<li><strong>Reason:</strong> A short description of the reason for the take-down.</li>"
             "</ul>"
-        ),
-        "extra_fields": [
-            {
-                "key": "link",
-                "label": "Record link or DOI",
-                "required": True,
-                "type": "record_link",
-                "pattern": RECORD_LINK_ENTRY_PATTERN,
-            },
-        ],
-    },
-    {
-        "key": "ownership-transfer",
-        "title": "Transfer ownership",
-        "description": (
-            '<div class="ui warning visible message">'
-            '<div class="header">Transferring ownership</div>'
-            "<ul>"
-            '<li><strong>Transfer ownership of community:</strong> Follow the <a href="https://help.zenodo.org/docs/communities/manage-members/transfer-ownership/">steps here</a> to transfer community ownership.</li>'
-            '<li><strong>Transfer ownership of record:</strong> Consider sharing access with <a href="https://help.zenodo.org/docs/share/user-sharing/">another user</a>, or via <a href="https://help.zenodo.org/docs/share/link-sharing/">link sharing</a>.</li>'
-            "</ul>"
-            "</div>"
         ),
         "extra_fields": [
             {
@@ -539,6 +519,28 @@ THEME_MATHJAX_CDN = (
 
 RDM_RECORD_SCHEMA = ZenodoRecordSchema
 """Base record schema."""
+
+
+# Ownership transfer
+# ==================
+RDM_OWNERSHIP_TRANSFER_ENABLED = True
+"""Enable record ownership transfer requests.
+
+Receivers must opt in via the ``Allow ownership transfer requests`` toggle
+(``accept_ownership_transfers`` preference, off by default) on their profile
+settings page and have a public profile, otherwise no request can target
+them. When disabled, the toggle, the Manage menu action and the API are
+hidden or rejected.
+"""
+
+RDM_OWNERSHIP_TRANSFER_REQUEST_CLS = ZenodoOwnershipTransfer
+"""Zenodo ownership transfer type adding the receiver opt-in rule."""
+
+ACCOUNTS_USER_PREFERENCES_SCHEMA = ZenodoUserPreferencesSchema()
+"""Preferences schema, adding the ownership transfer opt-in."""
+
+USERPROFILES_PROFILE_TEMPLATE = "zenodo_rdm/ownership_transfer/profile.html"
+"""Profile settings page, adding the toggle-disabling script."""
 
 
 # Orcha (metadata extraction)
