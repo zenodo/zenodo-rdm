@@ -44,6 +44,7 @@ zenodo_rdm_legacy_record_extra_formats = "zenodo_rdm.legacy.views:create_legacy_
 zenodo_rdm_metrics = "zenodo_rdm.metrics.views:blueprint"
 zenodo_rdm_redirector_api = "zenodo_rdm.redirector:create_blueprint"
 zenodo_rdm_exporter = "zenodo_rdm.exporter.views:blueprint"
+zenodo_ownership_transfer = "zenodo_rdm.ownership_transfer.views:create_api_blueprint"
 
 [project.entry-points."invenio_base.finalize_app"]
 zenodo_legacy = "zenodo_rdm.legacy.ext:register_services"
@@ -75,6 +76,7 @@ zenodo_rdm = "zenodo_rdm.config"
 [project.entry-points."invenio_requests.types"]
 legacy_record_upgrade = "zenodo_rdm.legacy.requests:LegacyRecordUpgrade"
 community_manage_record = "zenodo_rdm.legacy.requests:CommunityManageRecord"
+ownership_transfer = "zenodo_rdm.ownership_transfer.requests:OwnershipTransfer"
 
 [project.entry-points."invenio_access.actions"]
 media_files_management_action = "zenodo_rdm.generators:media_files_management_action"

@@ -5,6 +5,7 @@
 from invenio_administration.permissions import administration_permission
 from invenio_search.api import dsl
 
+from .ownership_transfer.schemas import ZenodoUserPreferencesSchema
 from .params import ZenodoArgsSchema, ZenodoSearchOptions
 from .redirector import (
     communities_detail_view_function,
@@ -143,11 +144,40 @@ SUPPORT_ISSUE_CATEGORIES = [
         "key": "ownership-transfer",
         "title": "Transfer ownership",
         "description": (
-            '<div class="ui warning visible message">'
-            '<div class="header">Transferring ownership</div>'
+            '<div class="ui info visible message">'
+            '<div class="header">Transferring ownership of a record</div>'
+            "<p>You can transfer a record to another Zenodo user yourself. "
+            "The transfer is done as a request: you create it, and the new "
+            "owner accepts it. Ownership of all versions of the record moves "
+            "to the new owner once accepted.</p>"
+            "<p><strong>Step 1 — the new owner opts in.</strong> Ask the new "
+            "owner to first allow transfer requests: they go to their "
+            "account <strong>Profile → Preferences</strong> and enable "
+            "<strong>“Allow ownership transfer requests”</strong>. This "
+            "requires a <strong>public profile</strong> — the toggle stays "
+            "disabled while the profile is hidden. You cannot create a "
+            "transfer request targeting someone who has not opted in.</p>"
+            "SCREENSHOT1"
+            "<p><strong>Step 2 — create the transfer request.</strong> As the "
+            "current owner, open the record landing page, click "
+            "<strong>Transfer ownership</strong> in the sidebar, search for the new "
+            "owner by full name or username, select them and click "
+            "<strong>Request transfer</strong>.</p>"
+            "SCREENSHOT2"
+            "<p><strong>Step 3 — the new owner accepts.</strong> The new owner "
+            "finds the request in their <strong>Requests inbox</strong> "
+            "(bell icon / My dashboard → Requests) and via the email "
+            "notification, opens it and clicks <strong>Accept</strong> (or "
+            "<strong>Decline</strong>). You can follow the request status "
+            "from the link shown after submitting, or from your own Requests "
+            "inbox. You can cancel the request while it is still open.</p>"
+            "SCREENSHOT3"
+            "<p><strong>Good to know:</strong></p>"
             "<ul>"
+            "<li>Only the current record owner can create the transfer request, "
+            "and you cannot transfer a record to yourself.</li>"
+            "<li>Only one open transfer request per record is allowed.</li>"
             '<li><strong>Transfer ownership of community:</strong> Follow the <a href="https://help.zenodo.org/docs/communities/manage-members/transfer-ownership/">steps here</a> to transfer community ownership.</li>'
-            '<li><strong>Transfer ownership of record:</strong> Consider sharing access with <a href="https://help.zenodo.org/docs/share/user-sharing/">another user</a>, or via <a href="https://help.zenodo.org/docs/share/link-sharing/">link sharing</a>.</li>'
             "</ul>"
             "</div>"
         ),
@@ -468,6 +498,25 @@ THEME_MATHJAX_CDN = (
 
 RDM_RECORD_SCHEMA = ZenodoRecordSchema
 """Base record schema."""
+
+
+# Ownership transfer
+# ==================
+ZENODO_OWNERSHIP_TRANSFER_ENABLED = True
+"""Enable record ownership transfer requests.
+
+Receivers must opt in via the ``Allow ownership transfer requests`` toggle
+(``accept_ownership_transfers`` preference, off by default) on their profile
+settings page and have a public profile, otherwise no request can target
+them. When disabled, the toggle, the landing page button and the API are
+hidden or rejected.
+"""
+
+ACCOUNTS_USER_PREFERENCES_SCHEMA = ZenodoUserPreferencesSchema()
+"""Preferences schema, adding the ownership transfer opt-in."""
+
+USERPROFILES_PROFILE_TEMPLATE = "zenodo_rdm/ownership_transfer/profile.html"
+"""Profile settings page, adding the toggle-disabling script."""
 
 
 # Orcha (metadata extraction)
