@@ -75,13 +75,10 @@ class ZenodoSupport(MethodView):
         if blocked_ref:
             initial_values.update(
                 {
+                    "category": "access-blocked-403",
                     "subject": "Blocked access to Zenodo",
-                    "description": (
-                        "I believe my access to Zenodo was blocked by mistake.\n"
-                        "Please find below the details of the blocked request.\n"
-                        f"\nReference ID: {blocked_ref}\n"
-                        "\nAdditional context:\n"
-                    ),
+                    "description": "I believe my access to Zenodo was blocked by mistake.",
+                    "extraFields": {"reference_id": blocked_ref},
                 }
             )
 

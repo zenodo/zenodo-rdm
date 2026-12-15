@@ -203,12 +203,11 @@ def test_form_validation_extra_fields_optional_can_be_empty(
     """Tests an optional extra field can be left empty."""
     data = {
         **form_json_data,
-        "category": "access-blocked-403",
-        "extra_fields": json.dumps({"reference_id": "abc123", "timestamp": ""}),
+        "category": "problem-report",
+        "extra_fields": json.dumps({"error_id": ""}),
     }
     validated_data = support_view.validate_form(data)
-    assert validated_data["extra_fields"]["reference_id"] == "abc123"
-    assert validated_data["extra_fields"]["timestamp"] == ""
+    assert validated_data["extra_fields"]["error_id"] == ""
 
 
 def test_form_validation_extra_fields_required_among_multiple(
@@ -218,7 +217,7 @@ def test_form_validation_extra_fields_required_among_multiple(
     data = {
         **form_json_data,
         "category": "access-blocked-403",
-        "extra_fields": json.dumps({"timestamp": "2026-01-01"}),
+        "extra_fields": json.dumps({}),
     }
     with pytest.raises(ValidationError):
         support_view.validate_form(data)
