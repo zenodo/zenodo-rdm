@@ -1,0 +1,44 @@
+{#
+  SPDX-FileCopyrightText: 2026 CERN
+  SPDX-License-Identifier: GPL-3.0-or-later
+#}
+{#
+  Profile settings page: upstream template plus JS that disables the
+  ownership transfer opt-in while the profile visibility is Hidden.
+
+  Note: this cannot be done server-side via `render_kw` because the
+  upstream field macro passes its own `disabled` flag, which wins over
+  `render_kw`. The hidden-wins invariant itself is enforced in the form
+  validation, so a forged request still cannot opt in while hidden.
+#}
+{%- extends "invenio_userprofiles/settings/profile.html" %}
+
+{%- block javascript %}
+  {{ super() }}
+  <script>
+    (function () {
+      var visibilityInputs = document.querySelectorAll(
+        'input[name="preferences-visibility"]'
+      );
+      var transferInput = document.getElementById(
+        "preferences-accept_ownership_transfers"
+      );
+      if (!transferInput || !visibilityInputs.length) return;
+      function currentVisibility() {
+        var checked = document.querySelector(
+          'input[name="preferences-visibility"]:checked'
+        );
+        return checked ? checked.value : null;
+      }
+      function updateTransferState() {
+        var hidden = currentVisibility() === "restricted";
+        transferInput.disabled = hidden;
+        if (hidden) transferInput.checked = false;
+      }
+      visibilityInputs.forEach(function (el) {
+        el.addEventListener("change", updateTransferState);
+      });
+      updateTransferState();
+    })();
+  </script>
+{%- endblock javascript %}
