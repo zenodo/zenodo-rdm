@@ -212,7 +212,6 @@ SUPPORT_ISSUE_CATEGORIES = [
         ),
         "extra_fields": [
             {"key": "reference_id", "label": "Reference ID", "required": True},
-            {"key": "timestamp", "label": "Timestamp", "required": False},
         ],
     },
 ]
