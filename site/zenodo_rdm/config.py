@@ -31,6 +31,7 @@ from .redirector import (
     search_view_function,
 )
 from .schema import ZenodoRecordSchema
+from .support.schema import RECORD_LINK_ENTRY_PATTERN
 
 # I18N_TRANSLATIONS_PATHS = [os.path.abspath("./site/zenodo_rdm/translations")]
 
@@ -147,7 +148,12 @@ SUPPORT_ISSUE_CATEGORIES = [
             "</ul>"
         ),
         "extra_fields": [
-            {"key": "link", "label": "Record link or DOI", "required": True},
+            {
+                "key": "link",
+                "label": "Record link or DOI",
+                "required": True,
+                "type": "record_link",
+            },
         ],
     },
     {
@@ -161,7 +167,12 @@ SUPPORT_ISSUE_CATEGORIES = [
             "</ul>"
         ),
         "extra_fields": [
-            {"key": "link", "label": "Record link or DOI", "required": True},
+            {
+                "key": "link",
+                "label": "Record link or DOI",
+                "required": True,
+                "type": "record_link",
+            },
         ],
     },
     {
@@ -176,7 +187,12 @@ SUPPORT_ISSUE_CATEGORIES = [
             "</ul>"
         ),
         "extra_fields": [
-            {"key": "link", "label": "Record link or DOI", "required": True},
+            {
+                "key": "link",
+                "label": "Record link or DOI",
+                "required": True,
+                "type": "record_link",
+            },
         ],
     },
     {
@@ -192,7 +208,12 @@ SUPPORT_ISSUE_CATEGORIES = [
             "</div>"
         ),
         "extra_fields": [
-            {"key": "link", "label": "Record link or DOI", "required": True},
+            {
+                "key": "link",
+                "label": "Record link or DOI",
+                "required": True,
+                "type": "record_link",
+            },
         ],
     },
     {
