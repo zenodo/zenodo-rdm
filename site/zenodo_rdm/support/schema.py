@@ -36,6 +36,10 @@ RECORD_ID_REGEX = re.compile(r"^\d+$")
 URL_REGEX = re.compile(r"^https?://\S+$", re.IGNORECASE)
 # A host and path without the scheme, e.g. "zenodo.org/records/123".
 SCHEMELESS_URL_REGEX = re.compile(r"^(?:www\.)?[\w-]+(?:\.[\w-]+)+/\S*$")
+RECORD_LINK_ENTRY_PATTERN = "|".join(
+    f"(?:{p.pattern})"
+    for p in (URL_REGEX, DOI_REGEX, RECORD_ID_REGEX, SCHEMELESS_URL_REGEX)
+)
 
 
 def record_link_url(value, site_url):

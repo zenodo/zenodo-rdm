@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2023 CERN
+# SPDX-FileCopyrightText: 2023-2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Custom code config."""
 
@@ -153,6 +153,7 @@ SUPPORT_ISSUE_CATEGORIES = [
                 "label": "Record link or DOI",
                 "required": True,
                 "type": "record_link",
+                "pattern": RECORD_LINK_ENTRY_PATTERN,
             },
         ],
     },
@@ -172,6 +173,7 @@ SUPPORT_ISSUE_CATEGORIES = [
                 "label": "Record link or DOI",
                 "required": True,
                 "type": "record_link",
+                "pattern": RECORD_LINK_ENTRY_PATTERN,
             },
         ],
     },
@@ -192,6 +194,7 @@ SUPPORT_ISSUE_CATEGORIES = [
                 "label": "Record link or DOI",
                 "required": True,
                 "type": "record_link",
+                "pattern": RECORD_LINK_ENTRY_PATTERN,
             },
         ],
     },
@@ -213,6 +216,7 @@ SUPPORT_ISSUE_CATEGORIES = [
                 "label": "Record link or DOI",
                 "required": True,
                 "type": "record_link",
+                "pattern": RECORD_LINK_ENTRY_PATTERN,
             },
         ],
     },
