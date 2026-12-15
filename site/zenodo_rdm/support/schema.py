@@ -4,9 +4,11 @@
 
 import json
 import re
+from functools import lru_cache
 
 from flask import current_app
 from marshmallow import (
+    EXCLUDE,
     RAISE,
     Schema,
     ValidationError,
@@ -55,6 +57,71 @@ def record_link_url(value, site_url):
     return None
 
 
+class ExtraField(fields.String):
+    """Base type for a SUPPORT_ISSUE_CATEGORIES "extra_fields" value."""
+
+    def _deserialize(self, value, attr, data, **kwargs):
+        value = value.strip() if isinstance(value, str) else ""
+        if self.required and not value:
+            raise self.make_error("required")
+        return value
+
+
+class RecordLinkField(ExtraField):
+    """A "link" extra field: one or more record links, DOIs or ids."""
+
+    default_error_messages = {
+        "invalid": "Must be a valid URL, DOI, or record ID, comma-separated.",
+    }
+
+    def _deserialize(self, value, attr, data, **kwargs):
+        value = super()._deserialize(value, attr, data, **kwargs)
+        if not value:
+            return value
+
+        site_url = current_app.config.get("SITE_UI_URL", "https://zenodo.org")
+        entries = [v.strip() for v in re.split(r"[,\n]+", value) if v.strip()]
+        if not entries:
+            if self.required:
+                raise self.make_error("required")
+            return ""
+
+        resolved = []
+        for entry in entries:
+            url = record_link_url(entry, site_url)
+            if url is None:
+                raise self.make_error("invalid")
+            resolved.append(entry if url == entry else f"{entry} - {url}")
+        return ", ".join(resolved)
+
+
+# Field types available to a category's "extra_fields" config entries.
+EXTRA_FIELD_TYPES = {
+    "text": ExtraField,
+    "record_link": RecordLinkField,
+}
+
+
+@lru_cache
+def _build_extra_fields_schema(category_key):
+    """Builds (and caches) a Schema from a category's "extra_fields" config."""
+    category_config = next(
+        (c for c in loaded_categories if c.get("key") == category_key), {}
+    )
+    schema_fields = {}
+    for extra_field in category_config.get("extra_fields", []):
+        key = extra_field["key"]
+        label = extra_field.get("label", key)
+        required = bool(extra_field.get("required"))
+        field_cls = EXTRA_FIELD_TYPES.get(extra_field.get("type", "text"), ExtraField)
+        schema_fields[key] = field_cls(
+            required=required,
+            error_messages={"required": f"{label} is required."},
+        )
+
+    return Schema.from_dict(schema_fields)
+
+
 class SupportFormSchema(Schema):
     """Represents support form schema."""
 
@@ -98,10 +165,6 @@ class SupportFormSchema(Schema):
     @validates_schema(skip_on_field_errors=False)
     def validate_extra_fields(self, data, **kwargs):
         """Validates and parses the category's extra fields."""
-        expected_fields = self.categories_by_key.get(data.get("category"), {}).get(
-            "extra_fields", []
-        )
-
         try:
             submitted = json.loads(data.get("extra_fields") or "{}")
         except ValueError:
@@ -111,37 +174,13 @@ class SupportFormSchema(Schema):
                 "Invalid extra fields payload.", field_name="extra_fields"
             )
 
-        errors = {}
-        parsed = {}
-        for extra_field in expected_fields:
-            key = extra_field["key"]
-            error_key = f"extraFields.{key}"
-            label = extra_field.get("label", key)
-            raw_value = submitted.get(key)
-            value = raw_value.strip() if isinstance(raw_value, str) else ""
-
-            required = extra_field.get("required")
-            if required and not value:
-                errors[error_key] = [f"{label} is required."]
-            elif key == "link" and value:
-                site_url = current_app.config.get("SITE_UI_URL", "https://zenodo.org")
-                entries = [v.strip() for v in re.split(r"[,\n]+", value) if v.strip()]
-                resolved = []
-                for entry in entries:
-                    url = record_link_url(entry, site_url)
-                    if url is None:
-                        msg = f"{label} must be a valid URL, DOI, or record ID, comma-separated."
-                        errors[error_key] = [msg]
-                        break
-                    resolved.append(entry if url == entry else f"{entry} - {url}")
-                else:
-                    if required and not resolved:
-                        errors[error_key] = [f"{label} is required."]
-                    value = ", ".join(resolved)
-            parsed[key] = value
-
-        if errors:
-            raise ValidationError(errors)
+        extra_fields_schema = _build_extra_fields_schema(data.get("category"))
+        try:
+            parsed = extra_fields_schema().load(submitted, unknown=EXCLUDE)
+        except ValidationError as error:
+            raise ValidationError(
+                {f"extraFields.{key}": msgs for key, msgs in error.messages.items()}
+            )
 
         data["extra_fields"] = parsed
 
@@ -149,8 +188,3 @@ class SupportFormSchema(Schema):
     def allowed_categories(self):
         """Allowed categories property."""
         return [c.get("key") for c in loaded_categories]
-
-    @cached_property
-    def categories_by_key(self):
-        """Support categories keyed by their key."""
-        return {c["key"]: c for c in loaded_categories}
