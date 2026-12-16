@@ -1730,7 +1730,7 @@ wheels = [
 
 [[package]]
 name = "invenio-db"
-version = "2.7.1"
+version = "2.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "alembic" },
@@ -1741,9 +1741,9 @@ dependencies = [
     { name = "sqlalchemy-continuum" },
     { name = "sqlalchemy-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/aa/1c/5c8958a55800ca467ecc7b8d0a8f1807ca26ff8bd5c2fc95d536a7cbfb9f/invenio_db-2.7.1.tar.gz", hash = "sha256:cd9e07599e4a2d7623c71e3d7091000be9761f7df6e86ad887e74f4dc526cc61", size = 15330, upload-time = "2026-12-08T21:25:31.248Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e2/b0/d0758d4cefbde876de622bebdfaf822f52419aec051ff7870434061e0021/invenio_db-2.8.0.tar.gz", hash = "sha256:92203609cf9fd52ba3697133500eb2a63ba90b2328e651462110eaf0bbeb2879", size = 16927, upload-time = "2026-12-16T15:08:09.577Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d5/13/e4758b3be2247b7986963cc00e3d787ad0e7cfd44091ace5fbf5884db6ce/invenio_db-2.7.1-py3-none-any.whl", hash = "sha256:5c88c5e3907ebaa8a94f78d2851a74cadf67b2f96c099fa03c5404ffec426e07", size = 20309, upload-time = "2026-12-08T21:25:30.158Z" },
+    { url = "https://files.pythonhosted.org/packages/88/4e/5a9ed66d21ecfaf293c0f24de445f8acb8f6a7407649cf7f033c8641adb7/invenio_db-2.8.0-py3-none-any.whl", hash = "sha256:78d6a519377a3f3a64fdb0e96fcf6b810c8492c107c5daee022c93f6ce486c8f", size = 22099, upload-time = "2026-12-16T15:08:08.627Z" },
 ]
 
 [package.optional-dependencies]
@@ -1770,7 +1770,7 @@ wheels = [
 
 [[package]]
 name = "invenio-files-rest"
-version = "6.2.1"
+version = "6.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click-default-group" },
@@ -1779,9 +1779,9 @@ dependencies = [
     { name = "invenio-i18n" },
     { name = "marshmallow-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2b/b1/44c4ed7253391d55077c841ac5da9557b029493d8ffd6a859b1060cb306e/invenio_files_rest-6.2.1.tar.gz", hash = "sha256:c6ece69d12c2691e4962356e5741cdbe1327d0f2196d5ff1102861b99f4b47c2", size = 72854, upload-time = "2026-12-08T21:35:32.691Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/05/0e/45f3c16c7be095549013f24be6a6985e52ce797db5f7800a9d3bb261476c/invenio_files_rest-6.3.0.tar.gz", hash = "sha256:9e2e8cc91dd5408ad917a38ce51b900f5c2d78450552ed3c17854876f59e3870", size = 73452, upload-time = "2026-12-16T19:10:28.135Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/91/979c2f3848537fc9d3b1f0eee0b9ce9345a374a468b49016fb3482bf0505/invenio_files_rest-6.2.1-py3-none-any.whl", hash = "sha256:c1a6dd2cf92d61a2234994f28b1cdf83354ad1d611f7d7c01d380c7c413af337", size = 141323, upload-time = "2026-12-08T21:35:31.513Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/6b/66ca29f488bb3ef15f187827e77680d7e964c0b7445b0b725cd1e534be01/invenio_files_rest-6.3.0-py3-none-any.whl", hash = "sha256:d8f07ff3c8d05284ac37454cf809bc3bc7921efee1a46cb45ab7d1c43d0ccabf", size = 141970, upload-time = "2026-12-16T19:10:27.092Z" },
 ]
 
 [[package]]
@@ -2003,12 +2003,13 @@ wheels = [
 
 [[package]]
 name = "invenio-previewer"
-version = "7.0.1"
+version = "7.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "charset-normalizer" },
     { name = "invenio-assets" },
     { name = "invenio-base" },
+    { name = "invenio-db" },
     { name = "invenio-formatter" },
     { name = "invenio-i18n" },
     { name = "invenio-pidstore" },
@@ -2018,9 +2019,9 @@ dependencies = [
     { name = "nbconvert" },
     { name = "nbformat" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/da/0a/bc21f24f626e6999310258660f3f0433e96e60f104823ac15c28cf3a78e1/invenio_previewer-7.0.1.tar.gz", hash = "sha256:fd3cd5ef20dde16c13f2fdae2355438e168016b8fbc89abe4b2a2fc282cc69dc", size = 76153, upload-time = "2026-12-01T11:09:31.619Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d5/59/330d103a04c02d05744fd76927723ec7c3d64f36f9eff0abfd32d3312aa8/invenio_previewer-7.0.2.tar.gz", hash = "sha256:37adbd336e2bcdd03caee6f2a7d0c191a58264522656bc1a5534c44a7f5df611", size = 76279, upload-time = "2026-12-16T16:11:31.727Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c6/81/ea01229056e89ea89d821860f2773fa49eb584fa10b8cc6df26bb55ea5d0/invenio_previewer-7.0.1-py3-none-any.whl", hash = "sha256:c6ffab186cb571fcc99fe352402876b675eeb603bfce85745535ffcbcad6a0bf", size = 203187, upload-time = "2026-12-01T11:09:30.457Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/b1/8b01d45c8bcf9d4b458e6602cf851b6c5cf6d3d7090eb9a71963f2201522/invenio_previewer-7.0.2-py3-none-any.whl", hash = "sha256:572a0552931c5729e394ac8d2dbffadb4cea86a0420b9ffc15ea6327463f0704", size = 203531, upload-time = "2026-12-16T16:11:30.572Z" },
 ]
 
 [[package]]
@@ -2344,7 +2345,7 @@ wheels = [
 
 [[package]]
 name = "invenio-vcs"
-version = "0.7.4"
+version = "0.7.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -2374,9 +2375,9 @@ dependencies = [
     { name = "six" },
     { name = "uritemplate" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/70/14/de1087c50736f1ad9e44f313154cbdbf8bf2b53ff266b6e7dee65042fe45/invenio_vcs-0.7.4.tar.gz", hash = "sha256:be48aa7918ad522678c27cc8a70907be13e837816d9d78938146d490866113c8", size = 64930, upload-time = "2026-11-30T10:08:23.204Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/e3/0193335f3b9da0f37b871370c42be9dabf5b32030c4bd76a7d51c1cb6225/invenio_vcs-0.7.5.tar.gz", hash = "sha256:c0149963bc34bf1ccf2f0e6ca184966298ffa1327fc115ba53d7e671b7e22cca", size = 64985, upload-time = "2026-12-16T15:18:55.921Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/c8/e5d8aa514ccfd9da0364c377c6a73c7c65b054a29bde231f9785d93d8b9d/invenio_vcs-0.7.4-py3-none-any.whl", hash = "sha256:72514249903bed17904e7dc3c26b026e80afd821a9131471be4effdc3efb6baa", size = 102400, upload-time = "2026-11-30T10:08:22.223Z" },
+    { url = "https://files.pythonhosted.org/packages/32/15/3b752e857810aac1f0ac05dc8416e941c5e192b1fd381f79e1d921f72a35/invenio_vcs-0.7.5-py3-none-any.whl", hash = "sha256:5f804931a240f9f34445a930d156f83ddf7248db8c6e9de6dae7197262f4f9c9", size = 102471, upload-time = "2026-12-16T15:18:55.033Z" },
 ]
 
 [[package]]
@@ -3319,6 +3320,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pkgconfig"
+version = "1.6.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/52/fd/0adde075cd3bfecd557bc7d757e00e231d34d8a6edb4c8d1642759254c21/pkgconfig-1.6.0.tar.gz", hash = "sha256:4a5a6631ce937fafac457104a40d558785a658bbdca5c49b6295bc3fd651907f", size = 5691, upload-time = "2026-03-06T11:26:01.194Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/75/6f/f7ec07fba48f07c555cc4099481df644fbbc12067879072c17ac229f6556/pkgconfig-1.6.0-py3-none-any.whl", hash = "sha256:98e71754855e9563838d952a160eb577edabb57782e49853edb5381927e6bea1", size = 7086, upload-time = "2026-03-06T11:26:07.688Z" },
+]
+
+[[package]]
 name = "platformdirs"
 version = "4.14.10"
 source = { registry = "https://pypi.org/simple" }
@@ -3810,6 +3820,7 @@ version = "2.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cffi" },
+    { name = "pkgconfig" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/88/f73dae807ec68b228fba72507105e3ba80a561dc0bade0004ce24fd118fc/pyvips-2.2.3.tar.gz", hash = "sha256:43bceced0db492654c93008246a58a508e0373ae1621116b87b322f2ac72212f", size = 56626, upload-time = "2024-04-28T11:19:58.158Z" }
 
