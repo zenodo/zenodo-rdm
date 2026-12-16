@@ -8,6 +8,7 @@ requires-python = "~=3.14.0"
 zenodo-admin = "zenodo_rdm.cli:zenodo_admin"
 moderation = "zenodo_rdm.cli:moderation_cli"
 exporter = "zenodo_rdm.exporter.cli:exporter"
+repec = "zenodo_rdm.repec.cli:repec"
 zenodo-dev = "zenodo_rdm.cli:zenodo_dev"
 
 [project.entry-points."invenio_base.blueprints"]
@@ -15,6 +16,7 @@ zenodo_rdm = "zenodo_rdm.theme.views:create_blueprint"
 zenodo_support = "zenodo_rdm.support.views:create_blueprint"
 zenodo_orcha_waitlist = "zenodo_rdm.orcha.views:create_blueprint"
 zenodo_orcha = "zenodo_rdm.orcha.extraction:create_blueprint"
+zenodo_repec = "zenodo_rdm.repec.views:create_blueprint"
 
 [project.entry-points."invenio_base.apps"]
 zenodo_rdm_legacy = "zenodo_rdm.legacy.ext:ZenodoLegacy"
@@ -24,6 +26,7 @@ invenio_openaire = "zenodo_rdm.openaire.ext:OpenAIRE"
 zenodo_rdm_stats = "zenodo_rdm.stats.ext:ZenodoStats"
 zenodo_rdm_curation = "zenodo_rdm.curation.ext:ZenodoCuration"
 zenodo_rdm_exporter = "zenodo_rdm.exporter.ext:ZenodoExporter"
+zenodo_rdm_repec = "zenodo_rdm.repec.ext:ZenodoRePEc"
 zenodo_rdm_theme = "zenodo_rdm.theme.ext:ZenodoTheme"
 zenodo_rdm_checks = "zenodo_rdm.checks.ext:ZenodoChecks"
 
@@ -34,6 +37,7 @@ zenodo_rdm_moderation = "zenodo_rdm.moderation.ext:ZenodoModeration"
 invenio_openaire = "zenodo_rdm.openaire.ext:OpenAIRE"
 zenodo_rdm_curation = "zenodo_rdm.curation.ext:ZenodoCuration"
 zenodo_rdm_exporter = "zenodo_rdm.exporter.ext:ZenodoExporter"
+zenodo_rdm_repec = "zenodo_rdm.repec.ext:ZenodoRePEc"
 
 [project.entry-points."invenio_base.api_blueprints"]
 zenodo_rdm_legacy_records = "zenodo_rdm.legacy.views:create_legacy_records_bp"
@@ -58,6 +62,7 @@ zenodo_rdm_moderation = "zenodo_rdm.moderation.tasks"
 zenodo_stats = "zenodo_rdm.stats.tasks"
 zenodo_rdm_curation = "zenodo_rdm.curation.tasks"
 zenodo_rdm_theme = "zenodo_rdm.theme.tasks"
+zenodo_rdm_repec = "zenodo_rdm.repec.tasks"
 
 [project.entry-points."invenio_oauth2server.scopes"]
 deposit_write_scope = "zenodo_rdm.legacy.scopes:deposit_write_scope"
@@ -101,6 +106,7 @@ compare_metadata = "zenodo_rdm.checks.compare_metadata:MetadataComparisonCheck"
 [project.entry-points."invenio_jobs.jobs"]
 eu_records_curation = "zenodo_rdm.curation.jobs:EURecordCuration"
 export_records = "zenodo_rdm.exporter.jobs:ExportRecords"
+export_repec = "zenodo_rdm.repec.jobs:ExportRePEc"
 
 [project.entry-points."invenio_users_resources.moderation.actions"]
 block = "zenodo_rdm.moderation.actions:on_block_notify"
