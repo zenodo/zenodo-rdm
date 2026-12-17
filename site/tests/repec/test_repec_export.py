@@ -1025,6 +1025,66 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     curr_pub = load_published_metadata(Bucket.get(bucket_id), "znd")
     assert curr_pub["revision"] == 8
 
+    # load_published_metadata uses a single lookup on the happy path and retries
+    # once if a concurrently pruned .published.json version loses its
+    # FileInstance or backing file before being read.
+    meta_spy = mocker.spy(ObjectVersion, "get")
+    assert load_published_metadata(Bucket.get(bucket_id), "znd")["revision"] == 8
+    assert meta_spy.call_count == 1
+    mocker.stopall()
+
+    real_get = ObjectVersion.get
+
+    class _PrunedNullFileOV:
+        file = None
+
+    null_calls = {"n": 0}
+
+    def _stale_null_file_then_real(bkt, k, *args, **kwargs):
+        null_calls["n"] += 1
+        if null_calls["n"] == 1 and k == "znd/.published.json":
+            return _PrunedNullFileOV()
+        return real_get(bkt, k, *args, **kwargs)
+
+    mocker.patch.object(ObjectVersion, "get", side_effect=_stale_null_file_then_real)
+    reloaded = load_published_metadata(Bucket.get(bucket_id), "znd")
+    mocker.stopall()
+    assert reloaded["revision"] == 8
+    assert null_calls["n"] == 2
+
+    class _MissingStorage:
+        def open(self):
+            raise FileNotFoundError("pruned concurrently")
+
+    class _MissingFileInstance:
+        def storage(self):
+            return _MissingStorage()
+
+    class _PrunedMissingBytesOV:
+        file = _MissingFileInstance()
+
+    missing_calls = {"n": 0}
+
+    def _stale_missing_bytes_then_real(bkt, k, *args, **kwargs):
+        missing_calls["n"] += 1
+        if missing_calls["n"] == 1 and k == "znd/.published.json":
+            return _PrunedMissingBytesOV()
+        return real_get(bkt, k, *args, **kwargs)
+
+    mocker.patch.object(
+        ObjectVersion, "get", side_effect=_stale_missing_bytes_then_real
+    )
+    reloaded_bytes = load_published_metadata(Bucket.get(bucket_id), "znd")
+    mocker.stopall()
+    assert reloaded_bytes["revision"] == 8
+    assert missing_calls["n"] == 2
+
+    # Persistent failure on both attempts still raises cleanly instead of hiding outage.
+    mocker.patch.object(ObjectVersion, "get", return_value=_PrunedMissingBytesOV())
+    with pytest.raises(FileNotFoundError, match="pruned concurrently"):
+        load_published_metadata(Bucket.get(bucket_id), "znd")
+    mocker.stopall()
+
     # Single ObjectVersion.get lookup per attempt (no second racy lookup inside
     # _serve_redif_object), retry once when that serving lookup misses, and 404
     # when the filename is no longer published.

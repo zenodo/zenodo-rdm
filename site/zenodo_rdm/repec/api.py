@@ -16,6 +16,7 @@ from uuid import uuid4
 from flask import current_app
 from invenio_cache import current_cache
 from invenio_db import db
+from invenio_files_rest.errors import StorageError
 from invenio_files_rest.models import Bucket, FileInstance, Location, ObjectVersion
 from invenio_files_rest.tasks import remove_file_data
 from sqlalchemy import null, text
@@ -261,15 +262,41 @@ def _load_manifest(bucket, key_prefix):
 
 
 def load_published_metadata(bucket, key_prefix):
-    """Load completed-export metadata under ``key_prefix``, or return None."""
+    """Load completed-export metadata under ``key_prefix``, or return None.
+
+    Retries once if a concurrently pruned ``.published.json`` version loses its
+    ``FileInstance`` or backing file before it is read during lock-free crawler
+    requests; normal reads execute a single lookup.
+    """
     if bucket is None or not key_prefix:
         return None
-    ov = ObjectVersion.get(bucket, f"{key_prefix}/{PUBLISHED_FILENAME}")
-    if ov is None:
-        return None
-    with ov.file.storage().open() as stream:
-        data = json.loads(stream.read().decode("utf-8"))
-    return data if isinstance(data, dict) else None
+    key = f"{key_prefix}/{PUBLISHED_FILENAME}"
+    bucket_id = bucket.id
+    current_bucket = bucket
+    for attempt in range(2):
+        ov = ObjectVersion.get(current_bucket, key)
+        if ov is None:
+            return None
+        file_instance = ov.file
+        if file_instance is not None:
+            try:
+                with file_instance.storage().open() as stream:
+                    raw = stream.read()
+            except (FileNotFoundError, StorageError):
+                if attempt == 1:
+                    raise
+            else:
+                data = json.loads(raw.decode("utf-8"))
+                return data if isinstance(data, dict) else None
+        elif attempt == 1:
+            raise FileNotFoundError(
+                f"Missing FileInstance for published metadata '{key}'."
+            )
+        db.session.expire_all()
+        current_bucket = Bucket.get(bucket_id)
+        if current_bucket is None:
+            return None
+    return None
 
 
 def get_community_export_status(community_slug, archive_code, opt_in_generation=None):
