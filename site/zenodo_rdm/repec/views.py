@@ -187,23 +187,71 @@ def _parse_snapshot_timestamp(published, rel_path):
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _as_utc_seconds(dt):
+    """Normalize a datetime to whole-second aware UTC for HTTP-date comparisons."""
+    if dt is None:
+        return None
+    utc_dt = (
+        dt.astimezone(timezone.utc)
+        if dt.tzinfo is not None
+        else dt.replace(tzinfo=timezone.utc)
+    )
+    return utc_dt.replace(microsecond=0)
+
+
+def _evaluate_preconditions(etag, last_modified):
+    """Evaluate HTTP conditional headers in exact RFC 9110 §13.2.2 order.
+
+    Returns ``412`` (Precondition Failed), ``304`` (Not Modified), or ``None``
+    when the request should proceed to normal response generation.
+    """
+    last_mod_utc = _as_utc_seconds(last_modified)
+
+    # Step 1: If-Match (strong comparison).
+    if request.if_match:
+        if not (etag and request.if_match.contains(etag)):
+            return 412
+    # Step 2: If-Unmodified-Since (only when If-Match is absent).
+    elif request.if_unmodified_since is not None:
+        ius_utc = _as_utc_seconds(request.if_unmodified_since)
+        if last_mod_utc is not None and last_mod_utc > ius_utc:
+            return 412
+
+    # Step 3: If-None-Match (weak comparison).
+    if request.if_none_match:
+        if etag and request.if_none_match.contains_weak(etag):
+            return 304
+        return None
+
+    # Step 4: If-Modified-Since (only when If-None-Match is absent, GET/HEAD).
+    if (
+        request.method in ("GET", "HEAD")
+        and request.if_modified_since is not None
+        and last_mod_utc is not None
+    ):
+        ims_utc = _as_utc_seconds(request.if_modified_since)
+        if last_mod_utc <= ims_utc:
+            return 304
+
+    return None
+
+
 def _serve_redif_object(ov, revalidate=False, last_modified=None):
     """Serve a resolved ``.redif`` ObjectVersion directly as UTF-8 plain text."""
     checksum = ov.file.checksum
     etag = checksum.split(":", 1)[1] if checksum and ":" in checksum else checksum
     size = ov.file.size
 
-    # RFC 9110 §13.2.2: evaluate If-Match before If-None-Match.
-    if request.if_match and not (etag and request.if_match.contains(etag)):
+    precondition_status = _evaluate_preconditions(etag, last_modified)
+    if precondition_status == 412:
         response = Response(b"", status=412)
         _apply_cache_headers(response, revalidate=revalidate)
         return response
 
-    # Satisfy matching If-None-Match directly with 304 (including when If-Match
-    # also matched on GET) without opening the underlying storage backend.
-    if etag and request.if_none_match and request.if_none_match.contains_weak(etag):
+    if precondition_status == 304:
         response = Response(b"", status=304)
-        response.set_etag(etag)
+        if etag:
+            response.set_etag(etag)
         if last_modified:
             response.last_modified = last_modified
         _apply_cache_headers(response, revalidate=revalidate)
@@ -218,7 +266,7 @@ def _serve_redif_object(ov, revalidate=False, last_modified=None):
             response.last_modified = last_modified
         response.content_length = size
         _apply_cache_headers(response, revalidate=revalidate)
-        return response.make_conditional(request)
+        return response
 
     storage = ov.file.storage()
     session = db.session()
@@ -234,7 +282,7 @@ def _serve_redif_object(ov, revalidate=False, last_modified=None):
     if last_modified:
         response.last_modified = last_modified
     _apply_cache_headers(response, revalidate=revalidate)
-    return response.make_conditional(request)
+    return response
 
 
 def _serve_archive_directory(archive_code, published, title_path, revalidate=False):
@@ -561,16 +609,33 @@ def community_settings(pid_value, community, community_ui):
             custom_fields = dict(payload.get("custom_fields") or {})
             custom_fields[REPEC_SETTINGS_FIELD] = validated
             payload["custom_fields"] = custom_fields
-            updated = current_communities.service.update(
-                g.identity, community.id, payload
-            )
-            community = updated
-            persisted = dict(
-                (updated.to_dict().get("custom_fields") or {}).get(REPEC_SETTINGS_FIELD)
-                or {}
-            )
-            form_data = _default_form_data(persisted)
-            saved = True
+            try:
+                updated = current_communities.service.update(
+                    g.identity, community.id, payload
+                )
+            except MarshmallowValidationError as exc:
+                form_data = submitted
+                repec_errors = (
+                    (exc.messages.get("custom_fields") or {}).get(REPEC_SETTINGS_FIELD)
+                    if isinstance(exc.messages, dict)
+                    else None
+                )
+                errors = (
+                    repec_errors
+                    if isinstance(repec_errors, dict)
+                    else {"_schema": [str(exc)]}
+                )
+                status_code = 400
+            else:
+                community = updated
+                persisted = dict(
+                    (updated.to_dict().get("custom_fields") or {}).get(
+                        REPEC_SETTINGS_FIELD
+                    )
+                    or {}
+                )
+                form_data = _default_form_data(persisted)
+                saved = True
 
     community_dict = community.to_dict()
     is_public = (community_dict.get("access") or {}).get("visibility") == "public"

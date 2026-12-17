@@ -257,6 +257,7 @@ def _load_manifest(bucket, key_prefix):
         "series": {},
         "series_meta": {},
         "retired_blobs": {},
+        "file_modified": {},
     }
     if bucket is None:
         return empty
@@ -273,6 +274,7 @@ def _load_manifest(bucket, key_prefix):
     data.setdefault("series", {})
     data.setdefault("series_meta", {})
     data.setdefault("retired_blobs", {})
+    data.setdefault("file_modified", {})
     return data
 
 
@@ -312,6 +314,24 @@ def load_published_metadata(bucket, key_prefix):
         if current_bucket is None:
             return None
     return None
+
+
+def get_published_series_types(community_slug, archive_code):
+    """Return ``{series_code: redif_type}`` previously published for a community archive."""
+    if not community_slug or not archive_code:
+        return {}
+    bucket = Bucket.get(current_app.config["REPEC_BUCKET_UUID"])
+    if bucket is None:
+        return {}
+    manifest = _load_manifest(
+        bucket, community_key_prefix(community_slug, archive_code)
+    )
+    series_meta = manifest.get("series_meta") or {}
+    return {
+        code: meta["type"]
+        for code, meta in series_meta.items()
+        if isinstance(meta, dict) and meta.get("type")
+    }
 
 
 def get_community_export_status(community_slug, archive_code, opt_in_generation=None):
@@ -903,7 +923,10 @@ def export_archive(
             existing_bucket, storage_prefix
         )
         prev_files_map = dict((prev_published or {}).get("files") or {})
-        prev_file_modified = dict((prev_published or {}).get("file_modified") or {})
+        prev_file_modified = {
+            **(prev_manifest.get("file_modified") or {}),
+            **((prev_published or {}).get("file_modified") or {}),
+        }
 
         series_map = archive_cfg["series"]
         prev_series_meta = prev_manifest.get("series_meta") or {}
@@ -1175,6 +1198,11 @@ def export_archive(
                 file_modified_map[rel_path] = ts.isoformat()
                 if prev_files_map.get(rel_path) != blob_key:
                     files_written += 1
+
+        # Persist cumulative per-path Last-Modified history in the manifest so
+        # a series file removed in one snapshot and restored later still gets a
+        # strictly monotonic Last-Modified timestamp on return.
+        new_manifest["file_modified"] = {**prev_file_modified, **file_modified_map}
 
         published_meta = {
             "version": 1,

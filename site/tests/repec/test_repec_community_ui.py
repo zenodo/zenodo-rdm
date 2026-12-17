@@ -178,18 +178,23 @@ def test_repec_settings_schema_validation():
     assert "provider_homepage" in exc.value.messages
     assert "provider_institution" in exc.value.messages
 
-    # Bare scheme without hostname is also rejected for provider_homepage.
-    with pytest.raises(ValidationError) as exc_host:
-        RePEcSettingsSchema().load(
-            {
-                "enabled": True,
-                "archive_code": "znd",
-                "maintainer_email": "econ@example.org",
-                "paper_series_code": "wpaper",
-                "provider_homepage": "https://",
-            }
-        )
-    assert "provider_homepage" in exc_host.value.messages
+    # Bare scheme without hostname and invalid ports are rejected for provider_homepage.
+    for bad_homepage in (
+        "https://",
+        "https://example.org:notaport",
+        "https://example.org:99999",
+    ):
+        with pytest.raises(ValidationError) as exc_host:
+            RePEcSettingsSchema().load(
+                {
+                    "enabled": True,
+                    "archive_code": "znd",
+                    "maintainer_email": "econ@example.org",
+                    "paper_series_code": "wpaper",
+                    "provider_homepage": bad_homepage,
+                }
+            )
+        assert "provider_homepage" in exc_host.value.messages
 
 
 def test_community_repec_settings_ui_permissions_and_validation(
@@ -571,6 +576,47 @@ def test_community_repec_self_service_end_to_end_and_isolation(
     current_communities.service.update(system_identity, community.id, comm_data)
 
     # Refresh page with public visibility restored before testing series rename.
+    res_status = owner_client.get(url1)
+    assert res_status.status_code == 200
+
+    # Moving a previously published series code ('wpaper', ReDIF-Paper) into the
+    # software field is rejected BEFORE saving on both HTML UI and service/REST writes.
+    csrf_conflict = _CSRF_RE.search(res_status.get_data(as_text=True)).group(1)
+    res_conflict = owner_client.post(
+        url1,
+        data={
+            "csrf_token": csrf_conflict,
+            "enabled": "1",
+            "archive_code": "znd",
+            "maintainer_email": "econ-maint@example.org",
+            "paper_series_code": "",
+            "software_series_code": "wpaper",
+            "dataset_series_type": "ReDIF-Software",
+        },
+    )
+    assert res_conflict.status_code == 400
+    conflict_html = res_conflict.get_data(as_text=True)
+    assert "RePEc settings saved" not in conflict_html
+    assert "previously published as ReDIF-Paper" in conflict_html
+    assert "<strong>Software series code (ReDIF-Software)</strong>" in conflict_html
+
+    api_conflict_payload = current_communities.service.read(
+        system_identity, community.id
+    ).to_dict()
+    api_conflict_payload["custom_fields"]["repec:settings"] = {
+        **api_conflict_payload["custom_fields"]["repec:settings"],
+        "paper_series_code": "",
+        "software_series_code": "wpaper",
+    }
+    with pytest.raises(ValidationError) as exc_api_conflict:
+        current_communities.service.update(
+            system_identity, community.id, api_conflict_payload
+        )
+    assert (
+        "software_series_code"
+        in exc_api_conflict.value.messages["custom_fields"]["repec:settings"]
+    )
+    # Reload fresh CSRF token before valid rename below.
     res_status = owner_client.get(url1)
     assert res_status.status_code == 200
 

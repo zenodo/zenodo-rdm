@@ -378,6 +378,37 @@ def test_repec_export_and_crawler_walk(
     )
     assert res_412.status_code == 412
 
+    # RFC 9110 §13.2.2 full order: If-Unmodified-Since (Step 2) precedes If-None-Match
+    # (Step 3), and matching If-Match + current If-Modified-Since (no If-None-Match) -> 304.
+    wp_last_mod = res_wp.headers["Last-Modified"]
+    stale_ius = "Mon, 01 Jan 2001 00:00:00 GMT"
+    assert (
+        client.get(
+            "/RePEc/znd/wpaper/wpaper_2025.redif",
+            headers={"If-Unmodified-Since": stale_ius, "If-None-Match": etag},
+        ).status_code
+        == 412
+    )
+    assert (
+        client.get(
+            "/RePEc/znd/wpaper/wpaper_2025.redif",
+            headers={"If-Unmodified-Since": stale_ius},
+        ).status_code
+        == 412
+    )
+    res_im_ims = client.get(
+        "/RePEc/znd/wpaper/wpaper_2025.redif",
+        headers={"If-Match": etag, "If-Modified-Since": wp_last_mod},
+    )
+    assert res_im_ims.status_code == 304
+    assert res_im_ims.data == b""
+    res_inm_miss_ims = client.get(
+        "/RePEc/znd/wpaper/wpaper_2025.redif",
+        headers={"If-None-Match": '"other"', "If-Modified-Since": wp_last_mod},
+    )
+    assert res_inm_miss_ims.status_code == 200
+    assert len(res_inm_miss_ims.data) == len(res_wp.data)
+
     # Logical Last-Modified advances monotonically when content reverts (Alice -> Bob -> Alice)
     # even when the earlier content-addressed blob is reused before cleanup.
     cfg_bob = _archive_config(community.data["slug"])
@@ -397,6 +428,43 @@ def test_repec_export_and_crawler_walk(
     )
     assert res_reverted.status_code == 200
     assert b"Economics Maintainer" in res_reverted.data
+
+    # Returned path retains Last-Modified history in manifest even after being absent
+    # from an intermediate snapshot, advancing strictly past its prior cached header.
+    prev_sw_lm = client.get("/RePEc/znd/esoftw/esoftw_2026.redif").headers[
+        "Last-Modified"
+    ]
+    bkt_now = Bucket.get(bucket_id)
+    pub_now = load_published_metadata(bkt_now, "znd")
+    man_now = _load_manifest(bkt_now, "znd")
+    pub_without_sw = {k: v for k, v in pub_now.items() if k != "revision"}
+    pub_without_sw["files"] = {
+        k: v for k, v in pub_now["files"].items() if k != "esoftw/esoftw_2026.redif"
+    }
+    pub_without_sw["file_modified"] = {
+        k: v
+        for k, v in (pub_now.get("file_modified") or {}).items()
+        if k != "esoftw/esoftw_2026.redif"
+    }
+    _commit_snapshot_atomically(
+        bucket_id=bucket_id,
+        storage_prefix="znd",
+        expected_revision=pub_now["revision"],
+        new_manifest={
+            "version": 1,
+            "series": man_now["series"],
+            "series_meta": man_now["series_meta"],
+            "file_modified": man_now["file_modified"],
+        },
+        published_meta=pub_without_sw,
+    )
+    export_repec("znd")
+    res_returned = client.get(
+        "/RePEc/znd/esoftw/esoftw_2026.redif",
+        headers={"If-Modified-Since": prev_sw_lm},
+    )
+    assert res_returned.status_code == 200
+    assert b"RePEc:znd:esoftw:" in res_returned.data
 
     # Per-series zero-live guard catches a partial index loss (e.g., papers missing
     # while software records are still returned for the same community).

@@ -11,7 +11,10 @@ from flask import current_app
 from invenio_i18n import lazy_gettext as _
 from invenio_records_resources.services.custom_fields import BaseCF
 from marshmallow import EXCLUDE, Schema, ValidationError, fields, validates_schema
+from marshmallow.validate import URL
 from marshmallow_utils.fields import SanitizedUnicode
+
+_HOMEPAGE_URL_VALIDATOR = URL(schemes={"http", "https"})
 
 ARCHIVE_CODE_RE = re.compile(r"^[a-z0-9]{3}$")
 SERIES_CODE_RE = re.compile(r"^[a-z0-9]{6}$")
@@ -121,11 +124,15 @@ class RePEcSettingsSchema(Schema):
             errors["maintainer_email"] = [_("Please enter a valid email address.")]
         if homepage:
             try:
+                _HOMEPAGE_URL_VALIDATOR(homepage)
                 parsed_homepage = urlparse(homepage)
-                valid_homepage = parsed_homepage.scheme in ("http", "https") and bool(
-                    parsed_homepage.hostname
+                port = parsed_homepage.port
+                valid_homepage = (
+                    parsed_homepage.scheme in ("http", "https")
+                    and bool(parsed_homepage.hostname)
+                    and (port is None or 1 <= port <= 65535)
                 )
-            except ValueError:
+            except (ValidationError, ValueError):
                 valid_homepage = False
             if not valid_homepage:
                 errors["provider_homepage"] = [

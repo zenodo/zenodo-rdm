@@ -9,7 +9,11 @@ from zenodo_rdm.repec.tasks import export_repec
 
 
 class ExportRePEc(JobType):
-    """Scheduled job to rebuild configured and opted-in RePEc ReDIF archives."""
+    """Scheduled job to rebuild configured and opted-in RePEc ReDIF archives.
+
+    Operators schedule a recurring run of ``repec_export`` through the enabled
+    ``invenio-jobs`` admin UI on deployment and verify the first run completes.
+    """
 
     task = export_repec
     description = _("Generate ReDIF metadata trees for configured RePEc archives")
