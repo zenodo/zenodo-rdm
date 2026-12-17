@@ -758,8 +758,11 @@ def relation_type_v(app, relation_type):
 @pytest.fixture(scope="function")
 def initialise_custom_fields(app, db, location, cli_runner):
     """Fixture initialises custom fields."""
-    cli_runner(create_records_custom_field)
-    return cli_runner(create_communities_custom_field)
+    rec_res = cli_runner(create_records_custom_field)
+    assert rec_res.exit_code == 0, rec_res.output
+    comm_res = cli_runner(create_communities_custom_field)
+    assert comm_res.exit_code == 0, comm_res.output
+    return comm_res
 
 
 @pytest.fixture()

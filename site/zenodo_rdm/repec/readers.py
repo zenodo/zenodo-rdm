@@ -12,6 +12,11 @@ from invenio_communities.communities.records.systemfields.deletion_status import
 )
 from invenio_db import db
 from invenio_rdm_records.proxies import current_rdm_records_service
+from invenio_rdm_records.records.models import (
+    RDMParentCommunity,
+    RDMRecordMetadata,
+    RecordDeletionStatusEnum,
+)
 
 from zenodo_rdm.repec.custom_fields import REPEC_SETTINGS_FIELD
 
@@ -76,6 +81,33 @@ def iter_repec_communities(community_slug=None, require_verified=None):
         info = _extract_opted_in_community(model, require_verified=require_verified)
         if info is not None:
             yield info
+
+
+def community_has_live_records(community_slug):
+    """Return True if PostgreSQL has any live public record in ``community_slug``.
+
+    Used by the zero-live export safety guard to distinguish an anomalous empty
+    OpenSearch scan from a community whose last live record was legitimately
+    removed or deleted.
+    """
+    row = (
+        db.session.query(RDMRecordMetadata.id)
+        .join(
+            RDMParentCommunity,
+            RDMParentCommunity.record_id == RDMRecordMetadata.parent_id,
+        )
+        .join(
+            CommunityMetadata,
+            CommunityMetadata.id == RDMParentCommunity.community_id,
+        )
+        .filter(
+            CommunityMetadata.slug == community_slug,
+            RDMRecordMetadata.deletion_status == RecordDeletionStatusEnum.PUBLISHED,
+            RDMRecordMetadata.json["access"]["record"].as_string() == "public",
+        )
+        .first()
+    )
+    return row is not None
 
 
 def read_community_records(community_slug):

@@ -55,7 +55,8 @@ class RePEcSettingsSchema(Schema):
     paper_series_name = SanitizedUnicode(load_default="", allow_none=True)
     software_series_code = SanitizedUnicode(load_default="", allow_none=True)
     software_series_name = SanitizedUnicode(load_default="", allow_none=True)
-    dataset_series_type = SanitizedUnicode(load_default="", allow_none=True)
+    dataset_series_type = SanitizedUnicode(load_default=None, allow_none=True)
+    opt_in_generation = SanitizedUnicode(load_default="", allow_none=True)
 
     @validates_schema
     def validate_settings(self, data, **kwargs):
@@ -68,7 +69,10 @@ class RePEcSettingsSchema(Schema):
         email = _clean_opt_str(data.get("maintainer_email"))
         homepage = _clean_opt_str(data.get("provider_homepage"))
         institution = _clean_opt_str(data.get("provider_institution"))
-        dataset_type = _clean_opt_str(data.get("dataset_series_type"))
+        raw_dataset_type = data.get("dataset_series_type")
+        dataset_type = (
+            None if raw_dataset_type is None else _clean_opt_str(raw_dataset_type)
+        )
 
         # Normalize cleaned strings back into data.
         data["archive_code"] = archive_code
@@ -82,7 +86,12 @@ class RePEcSettingsSchema(Schema):
         data["paper_series_name"] = _clean_opt_str(data.get("paper_series_name"))
         data["software_series_name"] = _clean_opt_str(data.get("software_series_name"))
         data["dataset_series_type"] = dataset_type
+        data["opt_in_generation"] = _clean_opt_str(data.get("opt_in_generation"))
 
+        # Archive codes are intentionally NOT globally reserved across Zenodo
+        # communities: RePEc (repec@repec.org) is the authoritative code registry
+        # and crawls only the registered /communities/<slug>/RePEc/<code>/ URL, so
+        # per-community isolation prevents archive-code squatting across communities.
         if archive_code and not ARCHIVE_CODE_RE.match(archive_code):
             errors["archive_code"] = [
                 _(
@@ -144,6 +153,20 @@ class RePEcSettingsSchema(Schema):
                         "(paper series or software series)."
                     )
                 )
+            if dataset_type:
+                configured_types = set()
+                if paper_code:
+                    configured_types.add("ReDIF-Paper")
+                if software_code:
+                    configured_types.add("ReDIF-Software")
+                if dataset_type not in configured_types:
+                    errors.setdefault("dataset_series_type", []).append(
+                        _(
+                            "Dataset mapping '%(type)s' requires a matching "
+                            "series code to be configured.",
+                            type=dataset_type,
+                        )
+                    )
 
         if errors:
             raise ValidationError(errors)

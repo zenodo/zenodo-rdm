@@ -94,9 +94,36 @@ def test_repec_settings_schema_validation():
     """RePEcSettingsSchema validates opt-in fields and normalizes codes."""
     schema = RePEcSettingsSchema()
 
-    # Disabled with blank fields is valid.
+    # Disabled with blank fields is valid; omitted dataset mapping stays None (site default).
     disabled = schema.load({"enabled": False})
     assert disabled["enabled"] is False
+    assert disabled["dataset_series_type"] is None
+
+    # Explicit empty string preserves dataset exclusion separately from None.
+    excluded = schema.load(
+        {
+            "enabled": True,
+            "archive_code": "znd",
+            "maintainer_email": "econ@example.org",
+            "paper_series_code": "wpaper",
+            "dataset_series_type": "",
+        }
+    )
+    assert excluded["dataset_series_type"] == ""
+
+    # Dataset mapping requiring an unconfigured series type is rejected.
+    with pytest.raises(ValidationError) as exc:
+        schema.load(
+            {
+                "enabled": True,
+                "archive_code": "znd",
+                "maintainer_email": "econ@example.org",
+                "paper_series_code": "wpaper",
+                "software_series_code": "",
+                "dataset_series_type": "ReDIF-Software",
+            }
+        )
+    assert "dataset_series_type" in exc.value.messages
 
     # Valid enabled configuration normalizes codes to lowercase.
     valid = schema.load(
@@ -186,11 +213,19 @@ def test_community_repec_settings_ui_permissions_and_validation(
     assert "RePEc integration" in body
     assert "Community verification required" in body
 
-    # Missing CSRF token is rejected with 400.
-    res_no_csrf = owner_client.post(url, data={"enabled": "1", "archive_code": "znd"})
+    # Missing CSRF token is rejected with 400 even for a fully valid payload.
+    valid_payload = {
+        "enabled": "1",
+        "archive_code": "znd",
+        "maintainer_email": "econ@example.org",
+        "paper_series_code": "wpaper",
+        "software_series_code": "",
+        "dataset_series_type": "",
+    }
+    res_no_csrf = owner_client.post(url, data=valid_payload)
     assert res_no_csrf.status_code == 400
 
-    # Invalid archive code returns 400 with inline validation error.
+    # Invalid archive code returns 400 with inline error and NO fake archive URL.
     csrf_token = _CSRF_RE.search(body).group(1)
     res_bad = owner_client.post(
         url,
@@ -200,12 +235,19 @@ def test_community_repec_settings_ui_permissions_and_validation(
             "archive_code": "badcode",
             "maintainer_email": "econ@example.org",
             "paper_series_code": "wpaper",
+            "dataset_series_type": "__default__",
         },
     )
     assert res_bad.status_code == 400
-    assert "Archive code must be exactly 3 lowercase letters or digits" in (
-        res_bad.get_data(as_text=True)
-    )
+    bad_html = res_bad.get_data(as_text=True)
+    assert "Archive code must be exactly 3 lowercase letters or digits" in bad_html
+    assert "RePEc archive URL" not in bad_html
+
+    # Submitting the same valid payload WITH CSRF token succeeds.
+    csrf_ok = _CSRF_RE.search(bad_html).group(1)
+    res_ok = owner_client.post(url, data={**valid_payload, "csrf_token": csrf_ok})
+    assert res_ok.status_code == 200
+    assert "RePEc settings saved" in res_ok.get_data(as_text=True)
 
     # Feature flag off hides the tab with 404.
     monkeypatch.setitem(app.config, "REPEC_COMMUNITY_OPT_IN_ENABLED", False)
@@ -386,6 +428,7 @@ def test_community_repec_self_service_end_to_end_and_isolation(
     # Walk community 1's RePEc tree anonymously (as RePEc crawler).
     res_root1 = crawler_client.get(f"/communities/{slug1}/RePEc/")
     assert res_root1.status_code == 200
+    assert "no-cache" in res_root1.headers.get("Cache-Control", "")
     assert _HREF_RE.findall(res_root1.get_data(as_text=True)) == ["znd/"]
 
     res_dir1 = crawler_client.get(f"/communities/{slug1}/RePEc/znd/")
@@ -398,6 +441,12 @@ def test_community_repec_self_service_end_to_end_and_isolation(
     ]
     assert (
         crawler_client.get(f"/communities/{slug1}/RePEc/znd/.manifest.json").status_code
+        == 404
+    )
+    assert (
+        crawler_client.get(
+            f"/communities/{slug1}/RePEc/znd/.published.json"
+        ).status_code
         == 404
     )
 
@@ -459,8 +508,57 @@ def test_community_repec_self_service_end_to_end_and_isolation(
         as_text=True
     )
 
+    # Renaming a series before the next export keeps serving the published series list
+    # so crawlers stay consistent with zndseri.redif until re-exported.
+    csrf_rename = _CSRF_RE.search(res_status.get_data(as_text=True)).group(1)
+    res_rename = owner_client.post(
+        url1,
+        data={
+            "csrf_token": csrf_rename,
+            "enabled": "1",
+            "archive_code": "znd",
+            "maintainer_email": "econ-maint@example.org",
+            "paper_series_code": "",
+            "software_series_code": "esoftw",
+            "dataset_series_type": "ReDIF-Software",
+        },
+    )
+    assert res_rename.status_code == 200
+    assert (
+        crawler_client.get(
+            f"/communities/{slug1}/RePEc/znd/wpaper/wpaper_2025.redif"
+        ).status_code
+        == 200
+    )
+
+    # Re-exporting retires wpaper cleanly (preserving withdrawn stubs & zndseri.redif).
+    retire_summary = export_repec(community_slug=slug1)
+    assert retire_summary[f"community:{slug1}"]["records"] == 1
+    assert retire_summary[f"community:{slug1}"]["withdrawn"] == 1
+    retired_wp = dict(
+        _parse_redif(
+            crawler_client.get(
+                f"/communities/{slug1}/RePEc/znd/wpaper/wpaper_2025.redif"
+            ).get_data(as_text=True)
+        )[0]
+    )
+    assert retired_wp["Note"] == "This item has been withdrawn."
+    assert "File-URL" not in retired_wp
+
+    # Removing the very last live paper from community 2 succeeds (DB confirms 0 live)
+    # and publishes a withdrawn stub instead of tripping the safety guard.
+    p2_rec = records_service.record_cls.pid.resolve(paper2.id)
+    p2_rec.parent.communities.remove(community2._record)
+    p2_rec.parent.commit()
+    p2_rec.commit()
+    db.session.commit()
+    records_service.indexer.index(p2_rec, arguments={"refresh": True})
+    empty_summary = export_repec(community_slug=slug2)
+    assert empty_summary[f"community:{slug2}"]["records"] == 0
+    assert empty_summary[f"community:{slug2}"]["withdrawn"] == 1
+
     # Disabling RePEc immediately stops serving the public tree while keeping fields.
-    csrf_off = _CSRF_RE.search(res_status.get_data(as_text=True)).group(1)
+    csrf_off = _CSRF_RE.search(res_rename.get_data(as_text=True)).group(1)
     res_off = owner_client.post(
         url1,
         data={
@@ -478,3 +576,25 @@ def test_community_repec_self_service_end_to_end_and_isolation(
         crawler_client.get(f"/communities/{slug1}/RePEc/znd/zndarch.redif").status_code
         == 404
     )
+
+    # Re-enabling RePEc does NOT reactivate the stale pre-disable export until a fresh
+    # export completes (new opt_in_generation).
+    csrf_on = _CSRF_RE.search(res_off.get_data(as_text=True)).group(1)
+    res_on = owner_client.post(
+        url1,
+        data={
+            "csrf_token": csrf_on,
+            "enabled": "1",
+            "archive_code": "znd",
+            "maintainer_email": "econ-maint@example.org",
+            "paper_series_code": "wpaper",
+            "software_series_code": "esoftw",
+            "dataset_series_type": "ReDIF-Software",
+        },
+    )
+    assert res_on.status_code == 200
+    assert crawler_client.get(f"/communities/{slug1}/RePEc/").status_code == 404
+    assert "next scheduled export run" in res_on.get_data(as_text=True)
+
+    export_repec(community_slug=slug1)
+    assert crawler_client.get(f"/communities/{slug1}/RePEc/").status_code == 200

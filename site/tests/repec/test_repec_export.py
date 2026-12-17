@@ -14,6 +14,7 @@ from invenio_rdm_records.proxies import current_rdm_records_service as records_s
 
 from zenodo_rdm.repec.api import (
     _archive_export_lock,
+    _write_object_if_changed,
     export_repec,
     validate_archive_config,
 )
@@ -320,8 +321,9 @@ def test_repec_export_and_crawler_walk(
     )
     assert res_304.status_code == 304
 
-    # Security checks: manifest, unknown archives/series, and invalid filenames 404.
+    # Security checks: internal metadata, unknown archives/series, and bad names 404.
     assert client.get("/RePEc/znd/.manifest.json").status_code == 404
+    assert client.get("/RePEc/znd/.published.json").status_code == 404
     assert client.get("/RePEc/znd/other.redif").status_code == 404
     assert client.get("/RePEc/zzz/").status_code == 404
     assert client.get("/RePEc/znd/nosuch/").status_code == 404
@@ -339,23 +341,22 @@ def test_repec_export_and_crawler_walk(
 
 def test_repec_versioning_withdrawal_chunking_and_safety_guard(
     running_app,
+    app,
     client,
     community,
     minimal_record,
-    set_app_config_fn_scoped,
+    monkeypatch,
     cli_runner,
     mocker,
 ):
     """Multi-version stability, withdrawals, chunking, safety guard, and CLI/Job."""
     bucket_id = uuid4()
-    set_app_config_fn_scoped(
-        {
-            "REPEC_BUCKET_UUID": bucket_id,
-            "REPEC_ARCHIVES": _archive_config(community.data["slug"]),
-            "REPEC_MAX_TEMPLATES_PER_FILE": 2,
-            "SITE_UI_URL": "https://zenodo.org",
-        }
+    monkeypatch.setitem(app.config, "REPEC_BUCKET_UUID", bucket_id)
+    monkeypatch.setitem(
+        app.config, "REPEC_ARCHIVES", _archive_config(community.data["slug"])
     )
+    monkeypatch.setitem(app.config, "REPEC_MAX_TEMPLATES_PER_FILE", 2)
+    monkeypatch.setitem(app.config, "SITE_UI_URL", "https://zenodo.org")
 
     p1 = _publish_with_file(
         minimal_record,
@@ -460,26 +461,67 @@ def test_repec_versioning_withdrawal_chunking_and_safety_guard(
         assert "File-URL" not in w_kv
 
     # Concurrent export lock prevents overlapping runs for the same archive.
-    with _archive_export_lock("znd"):
+    with _archive_export_lock("znd") as assert_lock:
+        assert_lock()
         with pytest.raises(RuntimeError, match="already running"):
             export_repec("znd")
 
-    # Serialization failure aborts before writing so prior archive stays intact.
+    # Simultaneous --archive and --community selectors are rejected.
+    with pytest.raises(ValueError, match="not both"):
+        export_repec(archive_code="znd", community_slug=community.data["slug"])
+
+    # Version retention is repaired on checksum match without creating a new version.
+    bucket = Bucket.get(bucket_id)
+    key = "znd/retention_test.redif"
+    for payload in (b"v1\n", b"v2\n", b"v3\n"):
+        ov = ObjectVersion.create(bucket=bucket, key=key, mimetype="text/plain")
+        ov.set_contents(BytesIO(payload), size=len(payload))
+        db.session.add(ov)
+    db.session.commit()
+    assert len(ObjectVersion.get_versions(bucket=bucket, key=key).all()) == 3
+    assert _write_object_if_changed(bucket, key, b"v3\n", "text/plain") is False
+    assert len(ObjectVersion.get_versions(bucket=bucket, key=key).all()) == 2
+
+    # Serialization failure aborts before ANY writes so prior archive stays intact.
+    write_spy = mocker.spy(
+        __import__("zenodo_rdm.repec.api", fromlist=["_write_object_if_changed"]),
+        "_write_object_if_changed",
+    )
     mocker.patch(
         "zenodo_rdm.repec.api.ZenodoReDIFSchema.dump",
         side_effect=ValueError("boom"),
     )
     with pytest.raises(RuntimeError, match="Could not serialize 1 record"):
         export_repec("znd")
+    assert write_spy.call_count == 0
     mocker.stopall()
 
-    # Safety guard: unexpected empty community scan aborts instead of mass-withdrawing.
+    # Safety guard: unexpected empty community scan aborts instead of mass-withdrawing
+    # when PostgreSQL still contains live public records for that community.
     mocker.patch(
         "zenodo_rdm.repec.api.read_community_records",
         return_value=iter([]),
     )
     with pytest.raises(RuntimeError, match="accidental mass withdrawal"):
         export_repec("znd")
+    mocker.stopall()
+
+    # Batch export continues running independent archives after one fails, then raises.
+    bad_and_good = {
+        "aaa": dict(
+            _archive_config("nonexistent-community-slug")["znd"],
+        ),
+        "znd": _archive_config(community.data["slug"])["znd"],
+    }
+    monkeypatch.setitem(app.config, "REPEC_ARCHIVES", bad_and_good)
+    export_spy = mocker.spy(
+        __import__("zenodo_rdm.repec.api", fromlist=["export_archive"]),
+        "export_archive",
+    )
+    with pytest.raises(RuntimeError, match="archive:aaa"):
+        export_repec()
+    called_codes = [call.args[0] for call in export_spy.call_args_list]
+    assert called_codes == ["aaa", "znd"]
 
     # Bucket still serves the previous valid export untouched.
     bucket = Bucket.get(bucket_id)

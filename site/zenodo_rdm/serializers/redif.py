@@ -541,7 +541,7 @@ class ZenodoReDIFSchema(BaseSerializerSchema):
         """Return plain-text title."""
         if self._is_spam_deleted(obj):
             return f"Withdrawn record {self._concept_id(obj)}"
-        title = strip_html((obj.get("metadata") or {}).get("title") or "")
+        title = clean_value((obj.get("metadata") or {}).get("title") or "")
         if not title and self._is_deleted(obj):
             return f"Withdrawn record {self._concept_id(obj)}"
         return title or missing

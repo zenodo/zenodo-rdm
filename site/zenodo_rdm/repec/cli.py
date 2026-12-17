@@ -4,6 +4,7 @@
 
 import click
 from flask.cli import with_appcontext
+from invenio_i18n import lazy_gettext as _
 
 from zenodo_rdm.repec.tasks import export_repec
 
@@ -20,7 +21,7 @@ def repec():
     "archive_code",
     type=str,
     default=None,
-    help="Export only a specific admin-configured 3-character RePEc archive code.",
+    help=_("Export only a specific admin-configured 3-character RePEc archive code."),
 )
 @click.option(
     "-c",
@@ -28,7 +29,7 @@ def repec():
     "community_slug",
     type=str,
     default=None,
-    help="Export only a specific opted-in community by slug.",
+    help=_("Export only a specific opted-in community by slug."),
 )
 @with_appcontext
 def export_command(archive_code, community_slug):

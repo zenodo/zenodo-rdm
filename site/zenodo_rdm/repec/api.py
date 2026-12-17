@@ -16,9 +16,11 @@ from flask import current_app
 from invenio_cache import current_cache
 from invenio_db import db
 from invenio_files_rest.models import Bucket, Location, ObjectVersion
+from sqlalchemy.exc import IntegrityError
 
 from zenodo_rdm.repec.custom_fields import community_repec_to_archive_config
 from zenodo_rdm.repec.readers import (
+    community_has_live_records,
     get_repec_community,
     iter_repec_communities,
     read_community_records,
@@ -35,6 +37,7 @@ SERIES_CODE_RE = re.compile(r"^[a-z0-9]{6}$")
 REDIF_MIMETYPE = "text/plain; charset=utf-8"
 MANIFEST_MIMETYPE = "application/json"
 MANIFEST_FILENAME = ".manifest.json"
+PUBLISHED_FILENAME = ".published.json"
 
 
 def community_key_prefix(community_slug, archive_code):
@@ -44,7 +47,12 @@ def community_key_prefix(community_slug, archive_code):
 
 @contextmanager
 def _archive_export_lock(storage_prefix):
-    """Acquire a non-blocking cross-process lock for one RePEc archive prefix."""
+    """Acquire a non-blocking cross-process lock with ownership fencing.
+
+    Yields a zero-argument callable that verifies lock ownership and renews
+    the lease before each write/cleanup step, preventing an expired exporter
+    from overwriting a newer run.
+    """
     timeout = current_app.config["REPEC_EXPORT_LOCK_TIMEOUT"]
     raw_key = f"repec:export:lock:{storage_prefix}"
     backend = getattr(current_cache, "cache", None)
@@ -57,8 +65,21 @@ def _archive_export_lock(storage_prefix):
             raise RuntimeError(
                 f"Another RePEc export is already running for '{storage_prefix}'."
             )
+
+        def _assert_redis_lock():
+            if not lock.owned():
+                raise RuntimeError(
+                    f"Lost RePEc export lock ownership for '{storage_prefix}'."
+                )
+            try:
+                lock.extend(timeout, replace_ttl=True)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Lost RePEc export lock ownership for '{storage_prefix}'."
+                ) from exc
+
         try:
-            yield
+            yield _assert_redis_lock
         finally:
             try:
                 lock.release()
@@ -73,8 +94,16 @@ def _archive_export_lock(storage_prefix):
         raise RuntimeError(
             f"Another RePEc export is already running for '{storage_prefix}'."
         )
+
+    def _assert_cache_lock():
+        if current_cache.get(raw_key) != token:
+            raise RuntimeError(
+                f"Lost RePEc export lock ownership for '{storage_prefix}'."
+            )
+        current_cache.set(raw_key, token, timeout=timeout)
+
     try:
-        yield
+        yield _assert_cache_lock
     finally:
         if current_cache.get(raw_key) == token:
             current_cache.delete(raw_key)
@@ -167,7 +196,7 @@ def _series_resource_types(series_cfg, dataset_series_type_override=None):
 
 
 def _get_or_create_bucket():
-    """Return the configured RePEc bucket, creating it on first export."""
+    """Return the configured RePEc bucket, creating it idempotently on first export."""
     bucket_id = current_app.config["REPEC_BUCKET_UUID"]
     bucket = Bucket.get(bucket_id)
     if bucket:
@@ -178,62 +207,101 @@ def _get_or_create_bucket():
         id=bucket_id,
         default_location=Location.get_default().id,
         default_storage_class=current_app.config["FILES_REST_DEFAULT_STORAGE_CLASS"],
+        quota_size=None,
+        max_file_size=None,
     )
-    db.session.add(bucket)
-    db.session.commit()
-    bucket.quota_size = None
-    bucket.max_file_size = None
-    db.session.commit()
+    try:
+        db.session.add(bucket)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        bucket = Bucket.get(bucket_id)
+        if bucket is None:
+            raise
     return bucket
 
 
 def _load_manifest(bucket, key_prefix):
     """Load the persisted manifest under ``key_prefix``, or return empty state."""
+    empty = {"version": 1, "series": {}, "series_meta": {}}
     if bucket is None:
-        return {"version": 1, "series": {}}
+        return empty
     key = f"{key_prefix}/{MANIFEST_FILENAME}"
     ov = ObjectVersion.get(bucket, key)
     if ov is None:
-        return {"version": 1, "series": {}}
+        return empty
     with ov.file.storage().open() as stream:
         data = json.loads(stream.read().decode("utf-8"))
     if not isinstance(data, dict):
-        return {"version": 1, "series": {}}
+        return empty
     data.setdefault("version", 1)
     data.setdefault("series", {})
+    data.setdefault("series_meta", {})
     return data
 
 
-def get_community_export_status(community_slug, archive_code):
-    """Return export summary counts for a community archive, or None if unexported."""
+def load_published_metadata(bucket, key_prefix):
+    """Load completed-export metadata under ``key_prefix``, or return None."""
+    if bucket is None or not key_prefix:
+        return None
+    ov = ObjectVersion.get(bucket, f"{key_prefix}/{PUBLISHED_FILENAME}")
+    if ov is None:
+        return None
+    with ov.file.storage().open() as stream:
+        data = json.loads(stream.read().decode("utf-8"))
+    return data if isinstance(data, dict) else None
+
+
+def get_community_export_status(community_slug, archive_code, opt_in_generation=None):
+    """Return completed export summary counts for a community archive, or None."""
     if not community_slug or not archive_code:
         return None
     bucket = Bucket.get(current_app.config["REPEC_BUCKET_UUID"])
     if bucket is None:
         return None
     prefix = community_key_prefix(community_slug, archive_code)
+    published = load_published_metadata(bucket, prefix)
+    if published is None:
+        return None
+    if opt_in_generation and published.get("opt_in_generation") != opt_in_generation:
+        return None
     if ObjectVersion.get(bucket, f"{prefix}/{archive_code}arch.redif") is None:
         return None
-    manifest = _load_manifest(bucket, prefix)
-    active = 0
-    withdrawn = 0
-    for entries in (manifest.get("series") or {}).values():
-        for snap in (entries or {}).values():
-            if snap.get("withdrawn"):
-                withdrawn += 1
-            else:
-                active += 1
-    return {"active": active, "withdrawn": withdrawn}
+    return {
+        "active": int(published.get("active", 0)),
+        "withdrawn": int(published.get("withdrawn", 0)),
+    }
+
+
+def _prune_old_versions(bucket, key, commit=True):
+    """Remove older ObjectVersions beyond ``REPEC_NUMBER_VERSIONS_TO_KEEP``."""
+    keep = current_app.config["REPEC_NUMBER_VERSIONS_TO_KEEP"]
+    versions = ObjectVersion.get_versions(bucket=bucket, key=key, desc=True).all()
+    stale = versions[keep:]
+    if not stale:
+        return
+    try:
+        for old in stale:
+            old.remove()
+        if commit:
+            db.session.commit()
+    except Exception:
+        if commit:
+            db.session.rollback()
+        raise
 
 
 def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
     """Store ``payload_bytes`` at ``key`` only if content changed.
 
-    Returns True if a new ObjectVersion was created, False if unchanged.
+    Also enforces version retention on checksum match so any interrupted
+    cleanup is repaired idempotently on retry. Returns True if a new
+    ObjectVersion was created, False if unchanged.
     """
     expected_checksum = f"md5:{hashlib.md5(payload_bytes).hexdigest()}"
     existing = ObjectVersion.get(bucket, key)
     if existing is not None and existing.file.checksum == expected_checksum:
+        _prune_old_versions(bucket, key, commit=True)
         return False
 
     try:
@@ -244,16 +312,8 @@ def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
         )
         version.set_contents(BytesIO(payload_bytes), size=len(payload_bytes))
         db.session.add(version)
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
-
-    keep = current_app.config["REPEC_NUMBER_VERSIONS_TO_KEEP"]
-    try:
-        versions = ObjectVersion.get_versions(bucket=bucket, key=key, desc=True)
-        for old in versions[keep:]:
-            old.remove()
+        db.session.flush()
+        _prune_old_versions(bucket, key, commit=False)
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -265,13 +325,15 @@ def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
 def _remove_obsolete_keys(bucket, key_prefix, valid_keys):
     """Remove stale ``.redif`` files under ``key_prefix/`` no longer emitted."""
     prefix = f"{key_prefix}/"
-    head_versions = ObjectVersion.get_by_bucket(bucket).all()
+    head_versions = (
+        ObjectVersion.get_by_bucket(bucket)
+        .filter(ObjectVersion.key.startswith(prefix))
+        .all()
+    )
     obsolete = [
         ov.key
         for ov in head_versions
-        if ov.key.startswith(prefix)
-        and ov.key.endswith(".redif")
-        and ov.key not in valid_keys
+        if ov.key.endswith(".redif") and ov.key not in valid_keys
     ]
     if not obsolete:
         return
@@ -401,6 +463,7 @@ def export_archive(
     key_prefix=None,
     archive_base_url=None,
     dataset_series_type_override=None,
+    opt_in_generation=None,
 ):
     """Generate and store the complete ReDIF tree for one archive."""
     validate_archive_config(
@@ -422,7 +485,7 @@ def export_archive(
     max_per_file = current_app.config["REPEC_MAX_TEMPLATES_PER_FILE"]
     max_files = current_app.config["REPEC_MAX_FILES_PER_RECORD"]
 
-    with _archive_export_lock(storage_prefix):
+    with _archive_export_lock(storage_prefix) as assert_lock:
         existing_bucket = bucket or Bucket.get(current_app.config["REPEC_BUCKET_UUID"])
         prev_manifest = _load_manifest(existing_bucket, storage_prefix)
 
@@ -431,7 +494,8 @@ def export_archive(
         scanned_communities = _scan_communities(communities)
 
         # Safety guard: refuse to silently mass-withdraw a previously populated series
-        # if a community scan returned zero live records unexpectedly.
+        # if a community scan returned zero live records unexpectedly while PostgreSQL
+        # still contains live public records for that community.
         allow_empty = bool(archive_cfg.get("allow_empty", False))
         for series_code, series_cfg in series_map.items():
             prev_series = prev_manifest.get("series", {}).get(series_code) or {}
@@ -444,11 +508,19 @@ def export_archive(
                     1 for rec in community_records.values() if not _is_deleted(rec)
                 )
                 if live_count == 0:
-                    raise RuntimeError(
-                        f"Community '{series_cfg['community']}' returned 0 live records "
-                        f"for RePEc series '{archive_code}:{series_code}' which previously "
-                        f"had {len(prev_live)} live item(s); aborting export to prevent "
-                        "accidental mass withdrawal."
+                    if community_has_live_records(series_cfg["community"]):
+                        raise RuntimeError(
+                            f"Community '{series_cfg['community']}' returned 0 live "
+                            f"records for RePEc series '{archive_code}:{series_code}' "
+                            f"which previously had {len(prev_live)} live item(s); "
+                            "aborting export to prevent accidental mass withdrawal."
+                        )
+                    current_app.logger.info(
+                        "Confirmed 0 live public records in DB for community '%s'; "
+                        "emitting withdrawn stubs for RePEc:%s:%s.",
+                        series_cfg["community"],
+                        archive_code,
+                        series_code,
                     )
 
         generated_files = {}
@@ -457,18 +529,26 @@ def export_archive(
         )
 
         series_templates = []
-        new_manifest = {"version": 1, "series": {}}
+        published_series_codes = []
+        prev_series_meta = prev_manifest.get("series_meta") or {}
+        new_manifest = {"version": 1, "series": {}, "series_meta": {}}
         serialization_failures = []
         total_active = 0
         total_withdrawn = 0
 
         for series_code in sorted(series_map):
             series_cfg = series_map[series_code]
+            published_series_codes.append(series_code)
             series_templates.append(
                 format_series_template(
                     archive_code, series_code, archive_cfg, series_cfg
                 )
             )
+            new_manifest["series_meta"][series_code] = {
+                "name": series_cfg["name"],
+                "description": series_cfg.get("description") or "",
+                "type": series_cfg["type"],
+            }
 
             allowed_rtypes = _series_resource_types(
                 series_cfg, dataset_series_type_override=dataset_series_type_override
@@ -581,6 +661,47 @@ def export_archive(
                 generated_files[f"{storage_prefix}/{series_code}/{fname}"] = content
             new_manifest["series"][series_code] = new_series_manifest
 
+        # Retire any previously published series removed from configuration
+        # without losing their RePEc handles or withdrawal history.
+        for retired_code in sorted(prev_manifest.get("series") or {}):
+            if retired_code in series_map:
+                continue
+            prev_series = prev_manifest["series"].get(retired_code) or {}
+            if not prev_series:
+                continue
+            retired_meta = prev_series_meta.get(retired_code) or {
+                "name": f"{archive_cfg['name']} ({retired_code})",
+                "description": "",
+                "type": "ReDIF-Paper",
+            }
+            published_series_codes.append(retired_code)
+            series_templates.append(
+                format_series_template(
+                    archive_code, retired_code, archive_cfg, retired_meta
+                )
+            )
+            new_manifest["series_meta"][retired_code] = retired_meta
+            items_by_year = defaultdict(list)
+            retired_manifest = {}
+            for cid, prev_snap in prev_series.items():
+                year = prev_snap.get("year") or _year_bucket(
+                    prev_snap.get("creation_date")
+                )
+                handle = f"RePEc:{archive_code}:{retired_code}:{cid}"
+                stub_snap = {**prev_snap, "year": year, "withdrawn": True}
+                tpl = format_withdrawn_template(
+                    retired_meta["type"], handle, cid, stub_snap
+                )
+                items_by_year[year].append((cid, tpl))
+                retired_manifest[cid] = stub_snap
+                total_withdrawn += 1
+            retired_files = _chunk_series_templates(
+                retired_code, items_by_year, max_per_file
+            )
+            for fname, content in retired_files.items():
+                generated_files[f"{storage_prefix}/{retired_code}/{fname}"] = content
+            new_manifest["series"][retired_code] = retired_manifest
+
         if serialization_failures:
             raise RuntimeError(
                 f"Could not serialize {len(serialization_failures)} record(s) for "
@@ -593,9 +714,10 @@ def export_archive(
         )
 
         bucket = existing_bucket or _get_or_create_bucket()
-        # Persist the manifest before publishing .redif files so that a retry
-        # after a mid-export failure always knows every handle that may have
-        # been published and can emit withdrawn stubs if a record later leaves.
+        # Persist the recovery manifest before publishing .redif files so that
+        # a retry after a mid-export failure always knows every handle that may
+        # have been published and can emit withdrawn stubs if a record leaves.
+        assert_lock()
         manifest_bytes = json.dumps(new_manifest, sort_keys=True).encode("utf-8")
         _write_object_if_changed(
             bucket,
@@ -606,12 +728,32 @@ def export_archive(
 
         files_written = 0
         for key, content in sorted(generated_files.items()):
+            assert_lock()
             if _write_object_if_changed(
                 bucket, key, content.encode("utf-8"), REDIF_MIMETYPE
             ):
                 files_written += 1
 
+        assert_lock()
         _remove_obsolete_keys(bucket, storage_prefix, set(generated_files))
+
+        # Advance completed-export metadata only after all files and cleanup finish.
+        assert_lock()
+        published_meta = {
+            "version": 1,
+            "archive_code": archive_code,
+            "opt_in_generation": opt_in_generation or "",
+            "series": sorted(published_series_codes),
+            "active": total_active,
+            "withdrawn": total_withdrawn,
+        }
+        published_bytes = json.dumps(published_meta, sort_keys=True).encode("utf-8")
+        _write_object_if_changed(
+            bucket,
+            f"{storage_prefix}/{PUBLISHED_FILENAME}",
+            published_bytes,
+            MANIFEST_MIMETYPE,
+        )
 
     current_app.logger.info(
         "RePEc:%s (%s) export complete: %d active, %d withdrawn, %d/%d files updated",
@@ -638,12 +780,13 @@ def export_community_repec(community_info, bucket=None):
     )
     url_prefix = "/" + current_app.config["REPEC_URL_PREFIX"].strip("/")
     slug = community_info["slug"]
+    settings = community_info["settings"]
 
     archive_code, archive_cfg, dataset_override = community_repec_to_archive_config(
         community_slug=slug,
         community_title=community_info["title"],
         community_description=community_info["description"],
-        settings=community_info["settings"],
+        settings=settings,
         site_ui_url=site_ui_url,
     )
     archive_base_url = f"{site_ui_url}/communities/{slug}{url_prefix}/{archive_code}/"
@@ -654,11 +797,15 @@ def export_community_repec(community_info, bucket=None):
         key_prefix=community_key_prefix(slug, archive_code),
         archive_base_url=archive_base_url,
         dataset_series_type_override=dataset_override,
+        opt_in_generation=settings.get("opt_in_generation") or "",
     )
 
 
 def export_repec(archive_code=None, community_slug=None):
     """Export admin-configured ``REPEC_ARCHIVES`` and/or opted-in communities."""
+    if archive_code is not None and community_slug is not None:
+        raise ValueError("Specify either archive_code or community_slug, not both.")
+
     archives = current_app.config.get("REPEC_ARCHIVES") or {}
     opt_in_enabled = current_app.config.get("REPEC_COMMUNITY_OPT_IN_ENABLED", True)
 
@@ -681,8 +828,13 @@ def export_repec(archive_code=None, community_slug=None):
         return {archive_code: export_archive(archive_code, archives[archive_code])}
 
     summary = {}
+    failed = []
     for code in sorted(archives):
-        summary[code] = export_archive(code, archives[code])
+        try:
+            summary[code] = export_archive(code, archives[code])
+        except Exception:
+            current_app.logger.exception("Failed to export RePEc archive '%s'", code)
+            failed.append(f"archive:{code}")
 
     if opt_in_enabled:
         for info in iter_repec_communities():
@@ -693,6 +845,10 @@ def export_repec(archive_code=None, community_slug=None):
                 current_app.logger.exception(
                     "Failed to export RePEc archive for community '%s'", slug
                 )
+                failed.append(f"community:{slug}")
+
+    if failed:
+        raise RuntimeError("RePEc export failed for: " + ", ".join(failed))
 
     if not summary:
         current_app.logger.info(

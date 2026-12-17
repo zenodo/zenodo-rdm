@@ -12,6 +12,7 @@ Settings UI tab at ``/communities/<slug>/settings/repec``.
 from __future__ import annotations
 
 import re
+from uuid import uuid4
 
 from flask import Blueprint, Response, abort, current_app, g, request
 from flask_wtf.csrf import generate_csrf, validate_csrf
@@ -29,6 +30,7 @@ from invenio_communities.views.ui import (
 )
 from invenio_db import db
 from invenio_files_rest.models import ObjectVersion, as_bucket
+from invenio_i18n import gettext as _
 from invenio_pidstore.errors import PIDDeletedError, PIDDoesNotExistError
 from invenio_records_resources.services.errors import (
     PermissionDenied,
@@ -38,7 +40,11 @@ from markupsafe import escape
 from marshmallow import ValidationError as MarshmallowValidationError
 from wtforms import ValidationError as WTFormsValidationError
 
-from zenodo_rdm.repec.api import community_key_prefix, get_community_export_status
+from zenodo_rdm.repec.api import (
+    community_key_prefix,
+    get_community_export_status,
+    load_published_metadata,
+)
 from zenodo_rdm.repec.custom_fields import (
     REPEC_SETTINGS_FIELD,
     RePEcSettingsSchema,
@@ -47,6 +53,7 @@ from zenodo_rdm.repec.custom_fields import (
 from zenodo_rdm.repec.readers import get_repec_community
 
 REDIF_FILENAME_RE = re.compile(r"^[a-z0-9_-]+\.redif$")
+SITE_DEFAULT_SENTINEL = "__default__"
 
 
 def _get_bucket():
@@ -64,38 +71,82 @@ def _get_archive_cfg(archive_code):
     return cfg
 
 
+def _get_published_series_codes(bucket, storage_prefix, fallback_cfg=None):
+    """Return sorted published series codes from ``.published.json`` or fallback."""
+    published = load_published_metadata(bucket, storage_prefix)
+    if published is not None and isinstance(published.get("series"), list):
+        return sorted(published["series"])
+    if fallback_cfg:
+        return sorted(fallback_cfg.get("series") or {})
+    return []
+
+
 def _get_series_cfg(archive_code, series_code):
-    """Look up an admin-configured RePEc series or abort 404."""
+    """Verify an admin-configured or published retired RePEc series exists."""
     archive_cfg = _get_archive_cfg(archive_code)
-    series_cfg = (archive_cfg.get("series") or {}).get(series_code)
-    if not series_cfg:
+    bucket = _get_bucket()
+    published_series = _get_published_series_codes(
+        bucket, archive_code, fallback_cfg=archive_cfg
+    )
+    if series_code not in published_series:
         abort(404)
-    return series_cfg
 
 
-def _get_opted_in_community_archive(community_slug, archive_code=None):
-    """Resolve an opted-in community's RePEc archive config or abort 404."""
+def _get_published_community_archive(community_slug, archive_code=None):
+    """Resolve an eligible, exported community RePEc snapshot or abort 404.
+
+    Checks live community opt-in, public visibility, and verification status,
+    then requires a completed ``.published.json`` matching the current
+    ``opt_in_generation`` so re-enabling RePEc never exposes a stale pre-disable
+    export and crawlers always see the published series list consistently.
+    """
     if not current_app.config.get("REPEC_COMMUNITY_OPT_IN_ENABLED", True):
         abort(404)
     info = get_repec_community(community_slug)
     if info is None:
         abort(404)
     site_ui_url = current_app.config.get("SITE_UI_URL", "https://zenodo.org")
-    code, archive_cfg, _ = community_repec_to_archive_config(
+    settings = info["settings"]
+    code, archive_cfg, _dataset_override = community_repec_to_archive_config(
         community_slug=info["slug"],
         community_title=info["title"],
         community_description=info["description"],
-        settings=info["settings"],
+        settings=settings,
         site_ui_url=site_ui_url,
     )
     if not code or not archive_cfg.get("series"):
         abort(404)
     if archive_code is not None and code != archive_code:
         abort(404)
-    return code, archive_cfg
+
+    bucket = _get_bucket()
+    if bucket is None:
+        abort(404)
+    storage_prefix = community_key_prefix(community_slug, code)
+    published = load_published_metadata(bucket, storage_prefix)
+    if published is None:
+        abort(404)
+    expected_gen = settings.get("opt_in_generation") or ""
+    if expected_gen and published.get("opt_in_generation") != expected_gen:
+        abort(404)
+    published_series = sorted(published.get("series") or [])
+    if not published_series:
+        abort(404)
+    return code, storage_prefix, published_series
 
 
-def _render_directory_listing(title, entries):
+def _apply_cache_headers(response, revalidate=False):
+    """Apply cache-control headers appropriate for admin vs community routes."""
+    response.cache_control.public = True
+    if revalidate:
+        response.cache_control.no_cache = True
+        response.cache_control.must_revalidate = True
+    else:
+        response.cache_control.max_age = current_app.config["REPEC_CACHE_MAX_AGE"]
+    response.headers["X-Content-Type-Options"] = "nosniff"
+
+
+def _render_directory_listing(title, entries, revalidate=False):
     """Render a minimal HTML directory listing compatible with RePEc crawlers."""
     safe_title = escape(title)
     items = "\n".join(
@@ -114,13 +165,11 @@ def _render_directory_listing(title, entries):
         "</html>\n"
     )
     response = Response(html_body, mimetype="text/html; charset=utf-8")
-    response.cache_control.public = True
-    response.cache_control.max_age = current_app.config["REPEC_CACHE_MAX_AGE"]
-    response.headers["X-Content-Type-Options"] = "nosniff"
+    _apply_cache_headers(response, revalidate=revalidate)
     return response
 
 
-def _serve_redif_object(key):
+def _serve_redif_object(key, revalidate=False):
     """Serve a single ``.redif`` ObjectVersion directly as UTF-8 plain text."""
     bucket = _get_bucket()
     if bucket is None:
@@ -133,7 +182,6 @@ def _serve_redif_object(key):
     etag = checksum.split(":", 1)[1] if checksum and ":" in checksum else checksum
     size = ov.file.size
     last_modified = ov.updated
-    max_age = current_app.config["REPEC_CACHE_MAX_AGE"]
 
     # Satisfy HEAD and conditional GET requests from DB metadata without
     # opening the underlying storage backend.
@@ -146,9 +194,7 @@ def _serve_redif_object(key):
         if last_modified:
             response.last_modified = last_modified
         response.content_length = size
-        response.cache_control.public = True
-        response.cache_control.max_age = max_age
-        response.headers["X-Content-Type-Options"] = "nosniff"
+        _apply_cache_headers(response, revalidate=revalidate)
         return response.make_conditional(request)
 
     storage = ov.file.storage()
@@ -164,52 +210,64 @@ def _serve_redif_object(key):
         response.set_etag(etag)
     if last_modified:
         response.last_modified = last_modified
-    response.cache_control.public = True
-    response.cache_control.max_age = max_age
-    response.headers["X-Content-Type-Options"] = "nosniff"
+    _apply_cache_headers(response, revalidate=revalidate)
     return response.make_conditional(request)
 
 
-def _serve_archive_directory(storage_prefix, archive_code, archive_cfg, title_path):
+def _serve_archive_directory(
+    storage_prefix, archive_code, series_codes, title_path, revalidate=False
+):
     """Render simulated directory listing for an archive stored at ``storage_prefix``."""
     bucket = _get_bucket()
     if bucket is None:
         abort(404)
 
-    existing_keys = {ov.key for ov in ObjectVersion.get_by_bucket(bucket).all()}
     arch_file = f"{archive_code}arch.redif"
     seri_file = f"{archive_code}seri.redif"
-    if f"{storage_prefix}/{arch_file}" not in existing_keys:
+    if ObjectVersion.get(bucket, f"{storage_prefix}/{arch_file}") is None:
         abort(404)
 
     entries = [arch_file]
-    if f"{storage_prefix}/{seri_file}" in existing_keys:
+    if ObjectVersion.get(bucket, f"{storage_prefix}/{seri_file}") is not None:
         entries.append(seri_file)
-    for series_code in sorted(archive_cfg.get("series") or {}):
+    for series_code in sorted(series_codes):
         entries.append(f"{series_code}/")
 
-    return _render_directory_listing(f"Index of {title_path}", entries)
+    return _render_directory_listing(
+        _("Index of %(path)s", path=title_path),
+        entries,
+        revalidate=revalidate,
+    )
 
 
-def _serve_series_directory(storage_prefix, archive_code, series_code, title_path):
+def _serve_series_directory(
+    storage_prefix, archive_code, series_code, title_path, revalidate=False
+):
     """Render simulated directory listing of ``.redif`` files for one series."""
     bucket = _get_bucket()
     if bucket is None:
         abort(404)
 
-    series_prefix = f"{storage_prefix}/{series_code}/"
-    all_keys = [ov.key for ov in ObjectVersion.get_by_bucket(bucket).all()]
-    if f"{storage_prefix}/{archive_code}arch.redif" not in all_keys:
+    if ObjectVersion.get(bucket, f"{storage_prefix}/{archive_code}arch.redif") is None:
         abort(404)
 
-    entries = sorted(
-        key[len(series_prefix) :]
-        for key in all_keys
-        if key.startswith(series_prefix)
-        and "/" not in key[len(series_prefix) :]
-        and REDIF_FILENAME_RE.match(key[len(series_prefix) :])
+    series_prefix = f"{storage_prefix}/{series_code}/"
+    matching = (
+        ObjectVersion.get_by_bucket(bucket)
+        .filter(ObjectVersion.key.startswith(series_prefix))
+        .all()
     )
-    return _render_directory_listing(f"Index of {title_path}", entries)
+    entries = sorted(
+        ov.key[len(series_prefix) :]
+        for ov in matching
+        if "/" not in ov.key[len(series_prefix) :]
+        and REDIF_FILENAME_RE.match(ov.key[len(series_prefix) :])
+    )
+    return _render_directory_listing(
+        _("Index of %(path)s", path=title_path),
+        entries,
+        revalidate=revalidate,
+    )
 
 
 #
@@ -224,24 +282,27 @@ def list_archives():
     if bucket is None:
         abort(404)
 
-    existing_keys = {ov.key for ov in ObjectVersion.get_by_bucket(bucket).all()}
     entries = [
         f"{code}/"
         for code in sorted(archives)
-        if f"{code}/{code}arch.redif" in existing_keys
+        if ObjectVersion.get(bucket, f"{code}/{code}arch.redif") is not None
     ]
     if not entries:
         abort(404)
     prefix = "/" + current_app.config["REPEC_URL_PREFIX"].strip("/")
-    return _render_directory_listing(f"Index of {prefix}/", entries)
+    return _render_directory_listing(_("Index of %(path)s", path=f"{prefix}/"), entries)
 
 
 def list_archive(archive_code):
     """Serve simulated directory listing for a single admin-configured archive."""
     archive_cfg = _get_archive_cfg(archive_code)
+    bucket = _get_bucket()
+    series_codes = _get_published_series_codes(
+        bucket, archive_code, fallback_cfg=archive_cfg
+    )
     prefix = "/" + current_app.config["REPEC_URL_PREFIX"].strip("/")
     return _serve_archive_directory(
-        archive_code, archive_code, archive_cfg, f"{prefix}/{archive_code}/"
+        archive_code, archive_code, series_codes, f"{prefix}/{archive_code}/"
     )
 
 
@@ -281,68 +342,75 @@ def get_series_file(archive_code, series_code, filename):
 #
 def list_community_archives(community_slug):
     """Serve simulated directory listing for a community's RePEc root."""
-    code, _ = _get_opted_in_community_archive(community_slug)
+    code, storage_prefix, _series = _get_published_community_archive(community_slug)
     bucket = _get_bucket()
-    if bucket is None:
-        abort(404)
-    storage_prefix = community_key_prefix(community_slug, code)
     if ObjectVersion.get(bucket, f"{storage_prefix}/{code}arch.redif") is None:
         abort(404)
     prefix = "/" + current_app.config["REPEC_URL_PREFIX"].strip("/")
     return _render_directory_listing(
-        f"Index of /communities/{community_slug}{prefix}/", [f"{code}/"]
+        _("Index of %(path)s", path=f"/communities/{community_slug}{prefix}/"),
+        [f"{code}/"],
+        revalidate=True,
     )
 
 
 def list_community_archive(community_slug, archive_code):
     """Serve simulated directory listing for a community's RePEc archive."""
-    code, archive_cfg = _get_opted_in_community_archive(community_slug, archive_code)
-    storage_prefix = community_key_prefix(community_slug, code)
+    code, storage_prefix, published_series = _get_published_community_archive(
+        community_slug, archive_code
+    )
     prefix = "/" + current_app.config["REPEC_URL_PREFIX"].strip("/")
     return _serve_archive_directory(
         storage_prefix,
         code,
-        archive_cfg,
+        published_series,
         f"/communities/{community_slug}{prefix}/{code}/",
+        revalidate=True,
     )
 
 
 def get_community_archive_file(community_slug, archive_code, filename):
     """Serve a community archive's ``xxxarch.redif`` or ``xxxseri.redif``."""
-    code, _ = _get_opted_in_community_archive(community_slug, archive_code)
+    code, storage_prefix, _series = _get_published_community_archive(
+        community_slug, archive_code
+    )
     if not REDIF_FILENAME_RE.match(filename):
         abort(404)
     allowed = {f"{code}arch.redif", f"{code}seri.redif"}
     if filename not in allowed:
         abort(404)
-    storage_prefix = community_key_prefix(community_slug, code)
-    return _serve_redif_object(f"{storage_prefix}/{filename}")
+    return _serve_redif_object(f"{storage_prefix}/{filename}", revalidate=True)
 
 
 def list_community_series(community_slug, archive_code, series_code):
     """Serve simulated directory listing for a community's RePEc series."""
-    code, archive_cfg = _get_opted_in_community_archive(community_slug, archive_code)
-    if series_code not in (archive_cfg.get("series") or {}):
+    code, storage_prefix, published_series = _get_published_community_archive(
+        community_slug, archive_code
+    )
+    if series_code not in published_series:
         abort(404)
-    storage_prefix = community_key_prefix(community_slug, code)
     prefix = "/" + current_app.config["REPEC_URL_PREFIX"].strip("/")
     return _serve_series_directory(
         storage_prefix,
         code,
         series_code,
         f"/communities/{community_slug}{prefix}/{code}/{series_code}/",
+        revalidate=True,
     )
 
 
 def get_community_series_file(community_slug, archive_code, series_code, filename):
     """Serve a ``.redif`` file from a community's RePEc series."""
-    code, archive_cfg = _get_opted_in_community_archive(community_slug, archive_code)
-    if series_code not in (archive_cfg.get("series") or {}):
+    code, storage_prefix, published_series = _get_published_community_archive(
+        community_slug, archive_code
+    )
+    if series_code not in published_series:
         abort(404)
     if not REDIF_FILENAME_RE.match(filename):
         abort(404)
-    storage_prefix = community_key_prefix(community_slug, code)
-    return _serve_redif_object(f"{storage_prefix}/{series_code}/{filename}")
+    return _serve_redif_object(
+        f"{storage_prefix}/{series_code}/{filename}", revalidate=True
+    )
 
 
 #
@@ -351,6 +419,7 @@ def get_community_series_file(community_slug, archive_code, series_code, filenam
 def _default_form_data(existing_settings):
     """Build template form state from stored ``repec:settings`` or sensible defaults."""
     if isinstance(existing_settings, dict) and existing_settings:
+        raw_dt = existing_settings.get("dataset_series_type")
         return {
             "enabled": bool(existing_settings.get("enabled", False)),
             "archive_code": existing_settings.get("archive_code") or "",
@@ -363,7 +432,7 @@ def _default_form_data(existing_settings):
             "paper_series_name": existing_settings.get("paper_series_name") or "",
             "software_series_code": existing_settings.get("software_series_code") or "",
             "software_series_name": existing_settings.get("software_series_name") or "",
-            "dataset_series_type": existing_settings.get("dataset_series_type") or "",
+            "dataset_series_type": None if raw_dt is None else str(raw_dt),
         }
     return {
         "enabled": False,
@@ -377,8 +446,7 @@ def _default_form_data(existing_settings):
         "paper_series_name": "",
         "software_series_code": "esoftw",
         "software_series_name": "",
-        "dataset_series_type": current_app.config.get("REPEC_DATASET_SERIES_TYPE")
-        or "",
+        "dataset_series_type": None,
     }
 
 
@@ -405,7 +473,8 @@ def community_settings(pid_value, community, community_ui):
     existing = (community.to_dict().get("custom_fields") or {}).get(
         REPEC_SETTINGS_FIELD
     )
-    form_data = _default_form_data(existing)
+    persisted = dict(existing) if isinstance(existing, dict) else {}
+    form_data = _default_form_data(persisted)
     errors = {}
     saved = False
     status_code = 200
@@ -417,8 +486,23 @@ def community_settings(pid_value, community, community_ui):
             except WTFormsValidationError:
                 abort(400)
 
+        raw_dataset_type = request.form.get("dataset_series_type")
+        if raw_dataset_type in (None, SITE_DEFAULT_SENTINEL):
+            parsed_dataset_type = None
+        else:
+            parsed_dataset_type = raw_dataset_type
+
+        enabled_now = request.form.get("enabled") in ("1", "true", "on", "yes")
+        was_enabled = bool(persisted.get("enabled"))
+        if enabled_now and not was_enabled:
+            generation = uuid4().hex
+        elif enabled_now:
+            generation = persisted.get("opt_in_generation") or uuid4().hex
+        else:
+            generation = persisted.get("opt_in_generation") or ""
+
         submitted = {
-            "enabled": request.form.get("enabled") in ("1", "true", "on", "yes"),
+            "enabled": enabled_now,
             "archive_code": request.form.get("archive_code", ""),
             "maintainer_name": request.form.get("maintainer_name", ""),
             "maintainer_email": request.form.get("maintainer_email", ""),
@@ -429,7 +513,8 @@ def community_settings(pid_value, community, community_ui):
             "paper_series_name": request.form.get("paper_series_name", ""),
             "software_series_code": request.form.get("software_series_code", ""),
             "software_series_name": request.form.get("software_series_name", ""),
-            "dataset_series_type": request.form.get("dataset_series_type", ""),
+            "dataset_series_type": parsed_dataset_type,
+            "opt_in_generation": generation,
         }
         try:
             validated = RePEcSettingsSchema().load(submitted)
@@ -446,16 +531,22 @@ def community_settings(pid_value, community, community_ui):
                 g.identity, community.id, payload
             )
             community = updated
-            form_data = _default_form_data(validated)
+            persisted = dict(validated)
+            form_data = _default_form_data(persisted)
             saved = True
 
     archive_url = None
     export_status = None
-    if form_data["enabled"] and form_data["archive_code"]:
+    if persisted.get("enabled") and persisted.get("archive_code"):
         archive_url = (
-            f"{site_ui_url}/communities/{slug}{url_prefix}/{form_data['archive_code']}/"
+            f"{site_ui_url}/communities/{slug}{url_prefix}/"
+            f"{persisted['archive_code']}/"
         )
-        export_status = get_community_export_status(slug, form_data["archive_code"])
+        export_status = get_community_export_status(
+            slug,
+            persisted["archive_code"],
+            opt_in_generation=persisted.get("opt_in_generation") or None,
+        )
 
     csrf_field = current_app.config.get("WTF_CSRF_FIELD_NAME", "csrf_token")
     g.pop(csrf_field, None)

@@ -182,7 +182,7 @@
             id="repec-paper-name"
             type="text"
             name="paper_series_name"
-            placeholder="{{ community_ui['metadata']['title'] }} Working Papers"
+            placeholder="{{ _('%(title)s Working Papers', title=community_ui['metadata']['title']) }}"
             value="{{ form_data.paper_series_name }}"
           />
         </div>
@@ -209,7 +209,7 @@
             id="repec-software-name"
             type="text"
             name="software_series_name"
-            placeholder="{{ community_ui['metadata']['title'] }} Software and Replication Materials"
+            placeholder="{{ _('%(title)s Software and Replication Materials', title=community_ui['metadata']['title']) }}"
             value="{{ form_data.software_series_name }}"
           />
         </div>
@@ -218,7 +218,10 @@
       <div class="field {% if errors.get('dataset_series_type') %}error{% endif %}">
         <label for="repec-dataset-type">{{ _("Dataset mapping") }}</label>
         <select id="repec-dataset-type" name="dataset_series_type" class="ui dropdown">
-          <option value="" {% if not form_data.dataset_series_type %}selected{% endif %}>
+          <option value="__default__" {% if form_data.dataset_series_type is none %}selected{% endif %}>
+            {{ _("Use site default") }}
+          </option>
+          <option value="" {% if form_data.dataset_series_type == "" %}selected{% endif %}>
             {{ _("Exclude datasets") }}
           </option>
           {% for series_type in supported_series_types %}

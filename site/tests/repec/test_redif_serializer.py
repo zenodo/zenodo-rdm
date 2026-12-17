@@ -362,6 +362,12 @@ def test_serialize_paper_record():
     assert fields_map["Number"] == ["17633737"]
     assert fields_map["Handle"] == ["RePEc:znd:wpaper:17633737"]
 
+    # Plain-text titles preserve literal angle-bracketed tokens unchanged.
+    angle_record = _sample_paper_record()
+    angle_record["metadata"]["title"] = "Use <model> when n<m"
+    angle_fields = dict(parse_redif_templates(schema.dump(angle_record))[0])
+    assert angle_fields["Title"] == "Use <model> when n<m"
+
 
 def test_serialize_software_record_and_revision_date():
     """Software record produces ReDIF-Software 1.0 with revision date and files."""
