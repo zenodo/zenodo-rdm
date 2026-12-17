@@ -234,7 +234,13 @@ def _get_or_create_bucket():
 
 def _load_manifest(bucket, key_prefix):
     """Load the persisted manifest under ``key_prefix``, or return empty state."""
-    empty = {"version": 1, "revision": 0, "series": {}, "series_meta": {}}
+    empty = {
+        "version": 1,
+        "revision": 0,
+        "series": {},
+        "series_meta": {},
+        "retired_blobs": {},
+    }
     if bucket is None:
         return empty
     key = f"{key_prefix}/{MANIFEST_FILENAME}"
@@ -249,6 +255,7 @@ def _load_manifest(bucket, key_prefix):
     data.setdefault("revision", 0)
     data.setdefault("series", {})
     data.setdefault("series_meta", {})
+    data.setdefault("retired_blobs", {})
     return data
 
 
@@ -308,17 +315,20 @@ def _prune_old_versions(bucket, key, commit=True):
         raise
 
 
-def _write_object_in_tx(bucket, key, payload_bytes, mimetype):
+def _write_object_in_tx(bucket, key, payload_bytes, mimetype, created_storages=None):
     """Create a new ObjectVersion and prune excess versions inside the open tx.
 
-    Returns ``(changed, created_storage)`` so callers can clean up any
-    uncommitted physical file if the surrounding transaction rolls back.
+    When ``created_storages`` is passed, registers the physical storage handle
+    immediately after ``set_contents()`` succeeds (before flush or pruning) so
+    callers can delete uncommitted physical files if a subsequent pre-commit
+    step fails and rolls back. The checksum-match branch writes no file and
+    registers nothing.
     """
     expected_checksum = f"md5:{hashlib.md5(payload_bytes).hexdigest()}"
     existing = ObjectVersion.get(bucket, key)
     if existing is not None and existing.file.checksum == expected_checksum:
         _prune_old_versions(bucket, key, commit=False)
-        return False, None
+        return False
 
     version = ObjectVersion.create(
         bucket=bucket,
@@ -326,15 +336,16 @@ def _write_object_in_tx(bucket, key, payload_bytes, mimetype):
         mimetype=mimetype,
     )
     version.set_contents(BytesIO(payload_bytes), size=len(payload_bytes))
-    created_storage = version.file.storage()
+    if created_storages is not None:
+        created_storages.append(version.file.storage())
     db.session.add(version)
     db.session.flush()
     _prune_old_versions(bucket, key, commit=False)
-    return True, created_storage
+    return True
 
 
 def _cleanup_uncommitted_storages(storages):
-    """Delete physical files written inside a rolled-back transaction."""
+    """Delete physical files written before a confirmed pre-commit rollback."""
     for storage in storages:
         if storage is None:
             continue
@@ -353,15 +364,27 @@ def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
     cleanup is repaired idempotently on retry. Returns True if a new
     ObjectVersion was created, False if unchanged.
     """
-    created_storage = None
+    created_storages = []
     try:
-        changed, created_storage = _write_object_in_tx(
-            bucket, key, payload_bytes, mimetype
+        changed = _write_object_in_tx(
+            bucket,
+            key,
+            payload_bytes,
+            mimetype,
+            created_storages=created_storages,
         )
-        db.session.commit()
     except Exception:
         db.session.rollback()
-        _cleanup_uncommitted_storages([created_storage])
+        _cleanup_uncommitted_storages(created_storages)
+        raise
+
+    try:
+        db.session.commit()
+    except Exception:
+        # Commit errors can be ambiguous (e.g., connection dropped after the
+        # server already committed). Retain physical files so committed rows
+        # are never left dangling; unreferenced blobs age out via the sweep.
+        db.session.rollback()
         raise
     return changed
 
@@ -416,29 +439,77 @@ def _read_consistent_state(bucket, storage_prefix):
         raise
 
 
-def _sweep_abandoned_blobs_in_tx(bucket, storage_prefix, keep_blobs):
-    """Reclaim unreferenced blobs under ``storage_prefix/blobs/`` older than cutoff."""
+def _parse_utc_timestamp(value):
+    """Parse an ISO-8601 timestamp into an aware UTC datetime, or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _plan_blob_reclamation(
+    bucket, storage_prefix, prev_blobs, new_blobs, prior_retired, now=None
+):
+    """Compute updated ``retired_blobs`` timestamps and blobs eligible for removal.
+
+    Previously published blobs are kept for a full ``REPEC_EXPORT_LOCK_TIMEOUT``
+    grace window starting when they are superseded (recorded in
+    ``retired_blobs``) rather than when they were originally created.
+    Never-published abandoned blobs from crashed or fenced exports age out from
+    their ``ObjectVersion.updated`` timestamp.
+    """
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=current_app.config["REPEC_EXPORT_LOCK_TIMEOUT"])
     blobs_prefix = f"{storage_prefix}/blobs/"
-    cutoff = datetime.now(timezone.utc) - timedelta(
-        seconds=current_app.config["REPEC_EXPORT_LOCK_TIMEOUT"]
-    )
     all_prefix_heads = (
         ObjectVersion.get_by_bucket(bucket)
         .filter(ObjectVersion.key.startswith(blobs_prefix, autoescape=True))
         .all()
     )
+    existing_keys = {ov.key for ov in all_prefix_heads}
+
+    prior_retired = prior_retired if isinstance(prior_retired, dict) else {}
+    retired_blobs = {
+        key: ts
+        for key, ts in prior_retired.items()
+        if key in existing_keys and key not in new_blobs
+    }
+    now_iso = now.isoformat()
+    for key in prev_blobs - new_blobs:
+        if key in existing_keys:
+            retired_blobs.setdefault(key, now_iso)
+
+    keys_to_remove = []
     for ov in all_prefix_heads:
-        if ov.key not in keep_blobs and ov.updated is not None:
+        if ov.key in new_blobs:
+            continue
+        if ov.key in retired_blobs:
+            retired_at = _parse_utc_timestamp(retired_blobs[ov.key])
+            if retired_at is not None and retired_at < cutoff:
+                keys_to_remove.append(ov.key)
+                retired_blobs.pop(ov.key, None)
+            elif retired_at is None:
+                retired_blobs[ov.key] = now_iso
+        elif ov.updated is not None:
             updated = (
                 ov.updated
                 if ov.updated.tzinfo is not None
                 else ov.updated.replace(tzinfo=timezone.utc)
             )
             if updated < cutoff:
-                for version in ObjectVersion.get_versions(
-                    bucket=bucket, key=ov.key
-                ).all():
-                    version.remove()
+                keys_to_remove.append(ov.key)
+
+    return retired_blobs, keys_to_remove
+
+
+def _remove_blob_keys_in_tx(bucket, blob_keys):
+    """Remove all ObjectVersions for ``blob_keys`` inside the open transaction."""
+    for blob_key in blob_keys:
+        for version in ObjectVersion.get_versions(bucket=bucket, key=blob_key).all():
+            version.remove()
 
 
 def _commit_snapshot_atomically(
@@ -454,7 +525,7 @@ def _commit_snapshot_atomically(
     (``pg_advisory_xact_lock``, PgBouncer transaction-pool safe), verifies the
     committed manifest and published revisions both equal ``expected_revision``,
     updates both ``.manifest.json`` and ``.published.json`` in one transaction,
-    cleans up any newly written physical metadata files if rollback occurs, and
+    cleans up newly written physical metadata files on pre-commit rollback, and
     sweeps aged unreferenced blobs (on both changed and unchanged exports).
     """
     created_storages = []
@@ -487,38 +558,56 @@ def _commit_snapshot_atomically(
         # unchanged export still fences any older paused/expired exporter
         # while sweeping aged unreferenced blobs.
         new_revision = expected_revision + 1
-        manifest_payload = {**new_manifest, "revision": new_revision}
         published_payload = {**published_meta, "revision": new_revision}
 
-        _, man_storage = _write_object_in_tx(
+        prev_blobs = (
+            set((current_published.get("files") or {}).values())
+            if current_published
+            else set()
+        )
+        new_blobs = set((published_payload.get("files") or {}).values())
+        retired_blobs, blobs_to_remove = _plan_blob_reclamation(
+            bucket,
+            storage_prefix,
+            prev_blobs=prev_blobs,
+            new_blobs=new_blobs,
+            prior_retired=current_manifest.get("retired_blobs"),
+        )
+        manifest_payload = {
+            **new_manifest,
+            "revision": new_revision,
+            "retired_blobs": retired_blobs,
+        }
+
+        _write_object_in_tx(
             bucket,
             f"{storage_prefix}/{MANIFEST_FILENAME}",
             json.dumps(manifest_payload, sort_keys=True).encode("utf-8"),
             MANIFEST_MIMETYPE,
+            created_storages=created_storages,
         )
-        if man_storage is not None:
-            created_storages.append(man_storage)
-
-        _, pub_storage = _write_object_in_tx(
+        _write_object_in_tx(
             bucket,
             f"{storage_prefix}/{PUBLISHED_FILENAME}",
             json.dumps(published_payload, sort_keys=True).encode("utf-8"),
             MANIFEST_MIMETYPE,
+            created_storages=created_storages,
         )
-        if pub_storage is not None:
-            created_storages.append(pub_storage)
-
-        # Keep recently superseded blobs available for in-flight readers until
-        # they age past the cutoff; aged unreferenced blobs are swept here.
-        new_blobs = set((published_payload.get("files") or {}).values())
-        _sweep_abandoned_blobs_in_tx(bucket, storage_prefix, new_blobs)
-
-        db.session.commit()
-        return new_revision
+        _remove_blob_keys_in_tx(bucket, blobs_to_remove)
     except Exception:
         db.session.rollback()
         _cleanup_uncommitted_storages(created_storages)
         raise
+
+    try:
+        db.session.commit()
+    except Exception:
+        # Commit errors can be ambiguous (e.g., connection dropped after the
+        # server already committed). Retain physical files so committed
+        # pointers are never left dangling.
+        db.session.rollback()
+        raise
+    return new_revision
 
 
 def _concept_id(record):

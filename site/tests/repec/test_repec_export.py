@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Integration tests for ZenodoRDM RePEc archive export and HTTP views."""
 
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -13,11 +14,14 @@ from invenio_access.permissions import system_identity
 from invenio_db import db
 from invenio_files_rest.models import Bucket, ObjectVersion
 from invenio_rdm_records.proxies import current_rdm_records_service as records_service
+from werkzeug.exceptions import NotFound
 
+import zenodo_rdm.repec.api as repec_api
 from zenodo_rdm.repec.api import (
     _archive_export_lock,
     _commit_snapshot_atomically,
     _extract_consistent_revision,
+    _load_manifest,
     _stage_blob,
     _write_object_if_changed,
     export_repec,
@@ -736,24 +740,73 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
             published_meta=curr_pub,
         )
 
-    # Rollback during atomic metadata commit deletes uncommitted physical files.
-    written_uris = []
-    orig_write_in_tx = __import__(
-        "zenodo_rdm.repec.api", fromlist=["_write_object_in_tx"]
-    )._write_object_in_tx
+    # Pre-commit rollback deletes physical files registered immediately after
+    # set_contents(), including when _prune_old_versions fails after writing a
+    # blob, after writing .manifest.json, or after writing .published.json.
+    orig_prune = repec_api._prune_old_versions
 
-    def _fail_on_published(bkt, k, payload, mime):
-        if k.endswith(".published.json"):
-            raise RuntimeError("simulated published write failure")
-        changed, storage = orig_write_in_tx(bkt, k, payload, mime)
-        if storage is not None:
-            written_uris.append(storage.fileurl)
-        return changed, storage
+    # 1. Blob write: _prune_old_versions raises after set_contents().
+    blob_uris = []
+
+    def _capture_and_fail_blob_prune(bkt, k, commit=True):
+        ov = ObjectVersion.get(bkt, k)
+        if ov is not None:
+            blob_uris.append(ov.file.storage().fileurl)
+        raise RuntimeError("simulated blob prune failure")
 
     mocker.patch(
-        "zenodo_rdm.repec.api._write_object_in_tx", side_effect=_fail_on_published
+        "zenodo_rdm.repec.api._prune_old_versions",
+        side_effect=_capture_and_fail_blob_prune,
     )
-    with pytest.raises(RuntimeError, match="simulated published write failure"):
+    with pytest.raises(RuntimeError, match="simulated blob prune failure"):
+        _write_object_if_changed(
+            Bucket.get(bucket_id),
+            "znd/blobs/prune_fail.redif",
+            b"prune failure payload\n",
+            "text/plain",
+        )
+    mocker.stopall()
+    assert len(blob_uris) == 1
+    assert not Path(blob_uris[0]).exists()
+    assert (
+        ObjectVersion.get(Bucket.get(bucket_id), "znd/blobs/prune_fail.redif") is None
+    )
+
+    # 2. Checksum-match branch does NOT register or delete the existing file on
+    #    pruning failure.
+    kept_key = _stage_blob(Bucket.get(bucket_id), "znd", b"kept checksum blob\n")
+    kept_uri = ObjectVersion.get(Bucket.get(bucket_id), kept_key).file.storage().fileurl
+    mocker.patch(
+        "zenodo_rdm.repec.api._prune_old_versions",
+        side_effect=RuntimeError("simulated checksum prune failure"),
+    )
+    with pytest.raises(RuntimeError, match="simulated checksum prune failure"):
+        _write_object_if_changed(
+            Bucket.get(bucket_id), kept_key, b"kept checksum blob\n", "text/plain"
+        )
+    mocker.stopall()
+    assert Path(kept_uri).exists()
+    # Clean up the temporary test blob directly.
+    for ver in ObjectVersion.get_versions(
+        bucket=Bucket.get(bucket_id), key=kept_key
+    ).all():
+        ver.remove()
+    db.session.commit()
+
+    # 3. Atomic commit: _prune_old_versions fails after .manifest.json write.
+    man_fail_uris = []
+
+    def _fail_prune_on_manifest(bkt, k, commit=True):
+        if k.endswith(".manifest.json"):
+            man_fail_uris.append(ObjectVersion.get(bkt, k).file.storage().fileurl)
+            raise RuntimeError("simulated manifest prune failure")
+        return orig_prune(bkt, k, commit=commit)
+
+    mocker.patch(
+        "zenodo_rdm.repec.api._prune_old_versions",
+        side_effect=_fail_prune_on_manifest,
+    )
+    with pytest.raises(RuntimeError, match="simulated manifest prune failure"):
         _commit_snapshot_atomically(
             bucket_id=bucket_id,
             storage_prefix="znd",
@@ -762,15 +815,180 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
             published_meta={**curr_pub, "active": 99},
         )
     mocker.stopall()
-    assert written_uris
-    assert not Path(written_uris[0]).exists()
+    assert len(man_fail_uris) == 1
+    assert not Path(man_fail_uris[0]).exists()
+    assert load_published_metadata(Bucket.get(bucket_id), "znd")["revision"] == 3
 
-    # In-flight reader retries against the current snapshot if a superseded blob
-    # disappeared right before ObjectVersion lookup.
+    # 4. Atomic commit: _prune_old_versions fails after BOTH .manifest.json and
+    #    .published.json writes — both newly written files are cleaned up.
+    both_fail_uris = []
+
+    def _capture_then_fail_published_prune(bkt, k, commit=True):
+        if k.endswith(".manifest.json") or k.endswith(".published.json"):
+            both_fail_uris.append(ObjectVersion.get(bkt, k).file.storage().fileurl)
+        if k.endswith(".published.json"):
+            raise RuntimeError("simulated published prune failure")
+        return orig_prune(bkt, k, commit=commit)
+
+    mocker.patch(
+        "zenodo_rdm.repec.api._prune_old_versions",
+        side_effect=_capture_then_fail_published_prune,
+    )
+    with pytest.raises(RuntimeError, match="simulated published prune failure"):
+        _commit_snapshot_atomically(
+            bucket_id=bucket_id,
+            storage_prefix="znd",
+            expected_revision=3,
+            new_manifest={"version": 1, "series": {"changed": {}}, "series_meta": {}},
+            published_meta={**curr_pub, "active": 99},
+        )
+    mocker.stopall()
+    assert len(both_fail_uris) == 2
+    assert all(not Path(uri).exists() for uri in both_fail_uris)
+    assert load_published_metadata(Bucket.get(bucket_id), "znd")["revision"] == 3
+
+    # 5. Ambiguous db.session.commit() error (DB committed before client error)
+    #    must NOT delete physical files in either _write_object_if_changed or
+    #    _commit_snapshot_atomically.
+    orig_commit = db.session.commit
+
+    def _commit_then_disconnect():
+        orig_commit()
+        raise RuntimeError("simulated post-commit disconnect")
+
+    ambiguous_blob_key = "znd/blobs/ambiguous_commit.redif"
+    mocker.patch.object(db.session, "commit", side_effect=_commit_then_disconnect)
+    with pytest.raises(RuntimeError, match="simulated post-commit disconnect"):
+        _write_object_if_changed(
+            Bucket.get(bucket_id),
+            ambiguous_blob_key,
+            b"committed blob payload\n",
+            "text/plain",
+        )
+    mocker.stopall()
+    committed_ov = ObjectVersion.get(Bucket.get(bucket_id), ambiguous_blob_key)
+    assert committed_ov is not None
+    assert Path(committed_ov.file.storage().fileurl).exists()
+    with committed_ov.file.storage().open() as stream:
+        assert stream.read() == b"committed blob payload\n"
+    for ver in ObjectVersion.get_versions(
+        bucket=Bucket.get(bucket_id), key=ambiguous_blob_key
+    ).all():
+        ver.remove()
+    db.session.commit()
+
+    # Same ambiguous commit error on _commit_snapshot_atomically keeps committed
+    # .manifest.json and .published.json files readable.
+    curr_manifest = _load_manifest(Bucket.get(bucket_id), "znd")
+    mocker.patch.object(db.session, "commit", side_effect=_commit_then_disconnect)
+    with pytest.raises(RuntimeError, match="simulated post-commit disconnect"):
+        _commit_snapshot_atomically(
+            bucket_id=bucket_id,
+            storage_prefix="znd",
+            expected_revision=3,
+            new_manifest={
+                "version": 1,
+                "series": curr_manifest["series"],
+                "series_meta": curr_manifest["series_meta"],
+            },
+            published_meta={k: v for k, v in curr_pub.items() if k != "revision"},
+        )
+    mocker.stopall()
+    curr_pub = load_published_metadata(Bucket.get(bucket_id), "znd")
+    assert curr_pub["revision"] == 4
+    assert _load_manifest(Bucket.get(bucket_id), "znd")["revision"] == 4
+
+    # Superseded old blobs keep a full grace window from retirement time (even
+    # when their original ObjectVersion.updated is days old), and are swept once
+    # their retirement timestamp ages past REPEC_EXPORT_LOCK_TIMEOUT.
+    old_arch_blob = curr_pub["files"]["zndarch.redif"]
+    db.session.query(ObjectVersion).filter(
+        ObjectVersion.bucket_id == bucket_id,
+        ObjectVersion.key == old_arch_blob,
+    ).update({"updated": aged_ts}, synchronize_session=False)
+    db.session.commit()
+    db.session.expire_all()
+    replacement_arch_blob = _stage_blob(
+        Bucket.get(bucket_id), "znd", b"Handle: RePEc:znd\nName: Temp Replacement\n"
+    )
+    curr_manifest = _load_manifest(Bucket.get(bucket_id), "znd")
+    _commit_snapshot_atomically(
+        bucket_id=bucket_id,
+        storage_prefix="znd",
+        expected_revision=4,
+        new_manifest={
+            "version": 1,
+            "series": curr_manifest["series"],
+            "series_meta": curr_manifest["series_meta"],
+        },
+        published_meta={
+            **{k: v for k, v in curr_pub.items() if k != "revision"},
+            "files": {**curr_pub["files"], "zndarch.redif": replacement_arch_blob},
+        },
+    )
+    # Old blob is still present immediately after publication and recorded in retired_blobs.
+    assert ObjectVersion.get(Bucket.get(bucket_id), old_arch_blob) is not None
+    man_after_retire = _load_manifest(Bucket.get(bucket_id), "znd")
+    assert old_arch_blob in man_after_retire["retired_blobs"]
+    # Rev 6 restores the real arch blob (un-retiring old_arch_blob and retiring
+    # replacement_arch_blob); replacement_arch_blob stays present while within grace window.
+    _commit_snapshot_atomically(
+        bucket_id=bucket_id,
+        storage_prefix="znd",
+        expected_revision=5,
+        new_manifest={
+            "version": 1,
+            "series": curr_manifest["series"],
+            "series_meta": curr_manifest["series_meta"],
+        },
+        published_meta={k: v for k, v in curr_pub.items() if k != "revision"},
+    )
+    assert ObjectVersion.get(Bucket.get(bucket_id), old_arch_blob) is not None
+    assert ObjectVersion.get(Bucket.get(bucket_id), replacement_arch_blob) is not None
+    man_rev6 = _load_manifest(Bucket.get(bucket_id), "znd")
+    assert old_arch_blob not in man_rev6["retired_blobs"]
+    assert replacement_arch_blob in man_rev6["retired_blobs"]
+    # Age replacement_arch_blob's retirement timestamp past the cutoff and run an
+    # unchanged export (rev 7) to verify it is swept cleanly.
+    man_rev6["retired_blobs"][replacement_arch_blob] = aged_ts.isoformat()
+    _write_object_if_changed(
+        Bucket.get(bucket_id),
+        "znd/.manifest.json",
+        json.dumps(man_rev6, sort_keys=True).encode("utf-8"),
+        "application/json",
+    )
+    sweep_summary = export_repec("znd")
+    assert sweep_summary["znd"]["files_written"] == 0
+    assert ObjectVersion.get(Bucket.get(bucket_id), old_arch_blob) is not None
+    assert ObjectVersion.get(Bucket.get(bucket_id), replacement_arch_blob) is None
+    assert (
+        replacement_arch_blob
+        not in _load_manifest(Bucket.get(bucket_id), "znd")["retired_blobs"]
+    )
+    curr_pub = load_published_metadata(Bucket.get(bucket_id), "znd")
+    assert curr_pub["revision"] == 7
+
+    # Single ObjectVersion.get lookup per attempt (no second racy lookup inside
+    # _serve_redif_object), retry once when that serving lookup misses, and 404
+    # when the filename is no longer published.
+    get_spy = mocker.spy(ObjectVersion, "get")
+    with app.test_request_context("/RePEc/znd/zndarch.redif"):
+        res_single = _serve_published_file(
+            "zndarch.redif",
+            curr_pub,
+            reload_snapshot=lambda: load_published_metadata(
+                Bucket.get(bucket_id), "znd"
+            ),
+        )
+    assert res_single.status_code == 200
+    assert get_spy.call_count == 1
+    mocker.stopall()
+
     stale_snapshot = {
         **curr_pub,
         "files": {**curr_pub["files"], "zndarch.redif": "znd/blobs/missing.redif"},
     }
+    get_spy = mocker.spy(ObjectVersion, "get")
     with app.test_request_context("/RePEc/znd/zndarch.redif"):
         res_retry = _serve_published_file(
             "zndarch.redif",
@@ -781,6 +999,23 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
         )
     assert res_retry.status_code == 200
     assert b"Handle: RePEc:znd" in res_retry.data
+    # Lookup 1: stale blob miss, lookup 2: .published.json reload, lookup 3: fresh blob hit.
+    assert get_spy.call_count == 3
+    mocker.stopall()
+
+    removed_snapshot = {
+        **curr_pub,
+        "files": {**curr_pub["files"], "removed.redif": "znd/blobs/missing.redif"},
+    }
+    with app.test_request_context("/RePEc/znd/removed.redif"):
+        with pytest.raises(NotFound):
+            _serve_published_file(
+                "removed.redif",
+                removed_snapshot,
+                reload_snapshot=lambda: load_published_metadata(
+                    Bucket.get(bucket_id), "znd"
+                ),
+            )
 
     # Zero-live guard respects latest version: remove p2 & p3, and publish a
     # restricted v2 of p1 while older v1 stays public.

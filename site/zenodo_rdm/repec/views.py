@@ -171,15 +171,8 @@ def _render_directory_listing(title, entries, revalidate=False):
     return response
 
 
-def _serve_redif_object(key, revalidate=False):
-    """Serve a single ``.redif`` ObjectVersion directly as UTF-8 plain text."""
-    bucket = _get_bucket()
-    if bucket is None:
-        abort(404)
-    ov = ObjectVersion.get(bucket, key)
-    if ov is None:
-        abort(404)
-
+def _serve_redif_object(ov, revalidate=False):
+    """Serve a resolved ``.redif`` ObjectVersion directly as UTF-8 plain text."""
     checksum = ov.file.checksum
     etag = checksum.split(":", 1)[1] if checksum and ":" in checksum else checksum
     size = ov.file.size
@@ -260,8 +253,10 @@ def _serve_series_directory(series_code, published, title_path, revalidate=False
 def _serve_published_file(rel_path, published, revalidate=False, reload_snapshot=None):
     """Serve one ``.redif`` file from the completed snapshot's file map.
 
-    If the blob was just reclaimed by a concurrent snapshot transition, retry
-    once against the freshly loaded eligible snapshot before returning 404.
+    Performs a single ``ObjectVersion.get`` lookup per attempt and passes the
+    resolved object straight to ``_serve_redif_object``. If that lookup misses
+    after a concurrent blob sweep, reloads the eligible snapshot once and
+    retries before returning 404.
     """
     blob_key = published["files"].get(rel_path)
     if not blob_key:
@@ -269,13 +264,23 @@ def _serve_published_file(rel_path, published, revalidate=False, reload_snapshot
     bucket = _get_bucket()
     if bucket is None:
         abort(404)
-    if ObjectVersion.get(bucket, blob_key) is None and reload_snapshot is not None:
+
+    ov = ObjectVersion.get(bucket, blob_key)
+    if ov is None and reload_snapshot is not None:
         db.session.expire_all()
         fresh_published = reload_snapshot()
+        if not fresh_published:
+            abort(404)
         blob_key = fresh_published["files"].get(rel_path)
         if not blob_key:
             abort(404)
-    return _serve_redif_object(blob_key, revalidate=revalidate)
+        bucket = _get_bucket()
+        if bucket is None:
+            abort(404)
+        ov = ObjectVersion.get(bucket, blob_key)
+    if ov is None:
+        abort(404)
+    return _serve_redif_object(ov, revalidate=revalidate)
 
 
 #
