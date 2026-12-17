@@ -1278,6 +1278,53 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
         load_published_metadata(Bucket.get(bucket_id), "znd")
     mocker.stopall()
 
+    # _load_manifest(..., retry_on_missing=True) (used by get_published_series_types
+    # inside RePEcCommunityComponent.update) retries once on missing FileInstance or
+    # missing backing file WITHOUT calling db.session.expire_all() or commit().
+    expire_all_spy = mocker.spy(db.session, "expire_all")
+    commit_spy = mocker.spy(db.session, "commit")
+
+    man_null_calls = {"n": 0}
+
+    def _stale_man_null_then_real(bkt, k, *args, **kwargs):
+        man_null_calls["n"] += 1
+        if man_null_calls["n"] == 1 and k == "znd/.manifest.json":
+            return _PrunedNullFileOV()
+        return real_get(bkt, k, *args, **kwargs)
+
+    mocker.patch.object(ObjectVersion, "get", side_effect=_stale_man_null_then_real)
+    reloaded_man = _load_manifest(Bucket.get(bucket_id), "znd", retry_on_missing=True)
+    assert reloaded_man["revision"] == 8
+    assert man_null_calls["n"] == 2
+    assert expire_all_spy.call_count == 0
+    assert commit_spy.call_count == 0
+    mocker.stopall()
+
+    expire_all_spy = mocker.spy(db.session, "expire_all")
+    commit_spy = mocker.spy(db.session, "commit")
+    man_bytes_calls = {"n": 0}
+
+    def _stale_man_bytes_then_real(bkt, k, *args, **kwargs):
+        man_bytes_calls["n"] += 1
+        if man_bytes_calls["n"] == 1 and k == "znd/.manifest.json":
+            return _PrunedMissingBytesOV()
+        return real_get(bkt, k, *args, **kwargs)
+
+    mocker.patch.object(ObjectVersion, "get", side_effect=_stale_man_bytes_then_real)
+    reloaded_man_bytes = _load_manifest(
+        Bucket.get(bucket_id), "znd", retry_on_missing=True
+    )
+    assert reloaded_man_bytes["revision"] == 8
+    assert man_bytes_calls["n"] == 2
+    assert expire_all_spy.call_count == 0
+    assert commit_spy.call_count == 0
+    mocker.stopall()
+
+    mocker.patch.object(ObjectVersion, "get", return_value=_PrunedMissingBytesOV())
+    with pytest.raises(FileNotFoundError, match="pruned concurrently"):
+        _load_manifest(Bucket.get(bucket_id), "znd", retry_on_missing=True)
+    mocker.stopall()
+
     # Single ObjectVersion.get lookup per attempt (no second racy lookup inside
     # _serve_redif_object), retry once when that serving lookup misses, and 404
     # when the filename is no longer published.

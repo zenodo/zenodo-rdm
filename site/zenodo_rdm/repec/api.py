@@ -19,6 +19,7 @@ from invenio_db import db
 from invenio_files_rest.errors import StorageError
 from invenio_files_rest.models import Bucket, FileInstance, Location, ObjectVersion
 from invenio_files_rest.tasks import remove_file_data
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import null, text
 from sqlalchemy.exc import IntegrityError
 
@@ -249,8 +250,25 @@ def _get_or_create_bucket():
     return bucket
 
 
-def _load_manifest(bucket, key_prefix):
-    """Load the persisted manifest under ``key_prefix``, or return empty state."""
+def _expire_if_attached(instance):
+    """Expire one ORM instance if it is currently attached to a SQLAlchemy session."""
+    if instance is None:
+        return
+    state = sa_inspect(instance, raiseerr=False)
+    if state is not None and state.session is not None:
+        state.session.expire(instance)
+
+
+def _load_manifest(bucket, key_prefix, retry_on_missing=False):
+    """Load the persisted manifest under ``key_prefix``, or return empty state.
+
+    When ``retry_on_missing=True`` (used by lock-free readers such as
+    :func:`get_published_series_types` during community updates), retries once
+    if the selected ``.manifest.json`` version loses its ``FileInstance`` or
+    backing file due to concurrent version pruning—without calling
+    ``db.session.expire_all()`` or ``db.session.commit()`` so pending changes
+    in the caller's session are preserved.
+    """
     empty = {
         "version": 1,
         "revision": 0,
@@ -262,11 +280,29 @@ def _load_manifest(bucket, key_prefix):
     if bucket is None:
         return empty
     key = f"{key_prefix}/{MANIFEST_FILENAME}"
-    ov = ObjectVersion.get(bucket, key)
-    if ov is None:
-        return empty
-    with ov.file.storage().open() as stream:
-        data = json.loads(stream.read().decode("utf-8"))
+    attempts = 2 if retry_on_missing else 1
+    raw = None
+    for attempt in range(attempts):
+        with db.session.no_autoflush:
+            ov = ObjectVersion.get(bucket, key)
+        if ov is None:
+            return empty
+        with db.session.no_autoflush:
+            file_instance = ov.file
+        if file_instance is not None:
+            try:
+                with file_instance.storage().open() as stream:
+                    raw = stream.read()
+            except (FileNotFoundError, StorageError):
+                if attempt + 1 >= attempts:
+                    raise
+            else:
+                break
+        elif attempt + 1 >= attempts:
+            raise FileNotFoundError(f"Missing FileInstance for manifest '{key}'.")
+        _expire_if_attached(ov)
+        _expire_if_attached(file_instance)
+    data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict):
         return empty
     data.setdefault("version", 1)
@@ -320,11 +356,14 @@ def get_published_series_types(community_slug, archive_code):
     """Return ``{series_code: redif_type}`` previously published for a community archive."""
     if not community_slug or not archive_code:
         return {}
-    bucket = Bucket.get(current_app.config["REPEC_BUCKET_UUID"])
+    with db.session.no_autoflush:
+        bucket = Bucket.get(current_app.config["REPEC_BUCKET_UUID"])
     if bucket is None:
         return {}
     manifest = _load_manifest(
-        bucket, community_key_prefix(community_slug, archive_code)
+        bucket,
+        community_key_prefix(community_slug, archive_code),
+        retry_on_missing=True,
     )
     series_meta = manifest.get("series_meta") or {}
     return {
