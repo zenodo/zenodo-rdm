@@ -598,3 +598,128 @@ def test_community_repec_self_service_end_to_end_and_isolation(
 
     export_repec(community_slug=slug1)
     assert crawler_client.get(f"/communities/{slug1}/RePEc/").status_code == 200
+
+    # Disabling and re-enabling via the community service layer (REST API path)
+    # rotates opt_in_generation server-side even when omitted or forged.
+    before_rest = current_communities.service.read(
+        system_identity, community.id
+    ).to_dict()
+    old_gen = before_rest["custom_fields"]["repec:settings"]["opt_in_generation"]
+    assert old_gen
+
+    disable_payload = dict(before_rest)
+    disable_payload["custom_fields"] = {
+        "repec:settings": {
+            **before_rest["custom_fields"]["repec:settings"],
+            "enabled": False,
+        }
+    }
+    current_communities.service.update(
+        community_owner.identity, community.id, disable_payload
+    )
+
+    reenable_payload = dict(disable_payload)
+    reenable_payload["custom_fields"] = {
+        "repec:settings": {
+            "enabled": True,
+            "archive_code": "znd",
+            "maintainer_email": "econ-maint@example.org",
+            "paper_series_code": "wpaper",
+            "software_series_code": "esoftw",
+            "dataset_series_type": "ReDIF-Software",
+            "opt_in_generation": old_gen,  # Forged old generation must be ignored
+        }
+    }
+    after_rest = current_communities.service.update(
+        community_owner.identity, community.id, reenable_payload
+    ).to_dict()
+    new_gen = after_rest["custom_fields"]["repec:settings"]["opt_in_generation"]
+    assert new_gen and new_gen != old_gen
+    assert crawler_client.get(f"/communities/{slug1}/RePEc/").status_code == 404
+
+    export_repec(community_slug=slug1)
+    assert crawler_client.get(f"/communities/{slug1}/RePEc/").status_code == 200
+
+
+def test_community_sql_prefix_escaping_with_underscore_slugs(
+    running_app,
+    app,
+    community_type_record,
+    community_owner,
+    minimal_record,
+    monkeypatch,
+):
+    """Underscores in community slugs are matched literally, never as SQL wildcards."""
+    _verify_owner(community_owner)
+    bucket_id = uuid4()
+    monkeypatch.setitem(app.config, "REPEC_BUCKET_UUID", bucket_id)
+    monkeypatch.setitem(app.config, "REPEC_ARCHIVES", {})
+    monkeypatch.setitem(app.config, "REPEC_COMMUNITY_OPT_IN_ENABLED", True)
+    monkeypatch.setitem(app.config, "REPEC_REQUIRE_VERIFIED_COMMUNITY", True)
+    monkeypatch.setitem(app.config, "SITE_UI_URL", "https://zenodo.org")
+
+    c_under = current_communities.service.create(
+        community_owner.identity,
+        {
+            "slug": "econ_a",
+            "access": {"visibility": "public", "review_policy": "open"},
+            "metadata": {"title": "Econ Underscore", "type": {"id": "topic"}},
+            "custom_fields": {
+                "repec:settings": {
+                    "enabled": True,
+                    "archive_code": "znd",
+                    "maintainer_email": "u@example.org",
+                    "paper_series_code": "wpaper",
+                }
+            },
+        },
+    )
+    c_plain = current_communities.service.create(
+        community_owner.identity,
+        {
+            "slug": "econxa",
+            "access": {"visibility": "public", "review_policy": "open"},
+            "metadata": {"title": "Econ Plain", "type": {"id": "topic"}},
+            "custom_fields": {
+                "repec:settings": {
+                    "enabled": True,
+                    "archive_code": "znd",
+                    "maintainer_email": "p@example.org",
+                    "paper_series_code": "wpaper",
+                }
+            },
+        },
+    )
+
+    _publish_with_file(
+        minimal_record,
+        c_under,
+        title="Underscore Paper",
+        rtype="publication",
+        pub_date="2025-05-01",
+        filename="u.pdf",
+        content=b"%PDF-1.4 u",
+    )
+    _publish_with_file(
+        minimal_record,
+        c_plain,
+        title="Plain Paper",
+        rtype="publication",
+        pub_date="2025-06-01",
+        filename="p.pdf",
+        content=b"%PDF-1.4 p",
+    )
+
+    export_repec()
+    # Re-exporting econ_a must never delete or affect econxa's blobs.
+    export_repec(community_slug="econ_a")
+    crawler = app.test_client()
+    assert (
+        crawler.get(
+            "/communities/econ_a/RePEc/znd/wpaper/wpaper_2025.redif"
+        ).status_code
+        == 200
+    )
+    res_plain = crawler.get("/communities/econxa/RePEc/znd/wpaper/wpaper_2025.redif")
+    assert res_plain.status_code == 200
+    assert "Plain Paper" in res_plain.get_data(as_text=True)

@@ -9,6 +9,7 @@ import json
 import re
 from collections import defaultdict
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from flask import current_app
 from invenio_cache import current_cache
 from invenio_db import db
 from invenio_files_rest.models import Bucket, Location, ObjectVersion
+from sqlalchemy import null, text
 from sqlalchemy.exc import IntegrityError
 
 from zenodo_rdm.repec.custom_fields import community_repec_to_archive_config
@@ -45,13 +47,21 @@ def community_key_prefix(community_slug, archive_code):
     return f"communities/{community_slug}/{archive_code}"
 
 
+def _pg_advisory_lock_key(storage_prefix):
+    """Derive a deterministic signed 64-bit PostgreSQL advisory lock key."""
+    digest = hashlib.blake2b(
+        f"repec-commit:{storage_prefix}".encode("utf-8"), digest_size=8
+    ).digest()
+    return int.from_bytes(digest, byteorder="big", signed=True)
+
+
 @contextmanager
 def _archive_export_lock(storage_prefix):
-    """Acquire a non-blocking cross-process lock with ownership fencing.
+    """Acquire a non-blocking cross-process advisory lock for one archive prefix.
 
-    Yields a zero-argument callable that verifies lock ownership and renews
-    the lease before each write/cleanup step, preventing an expired exporter
-    from overwriting a newer run.
+    Avoids redundant concurrent scans across CLI and Celery workers. Final
+    snapshot publication is additionally serialized and fenced at commit time
+    via PostgreSQL ``pg_advisory_xact_lock`` and monotonic ``revision`` checks.
     """
     timeout = current_app.config["REPEC_EXPORT_LOCK_TIMEOUT"]
     raw_key = f"repec:export:lock:{storage_prefix}"
@@ -100,7 +110,6 @@ def _archive_export_lock(storage_prefix):
             raise RuntimeError(
                 f"Lost RePEc export lock ownership for '{storage_prefix}'."
             )
-        current_cache.set(raw_key, token, timeout=timeout)
 
     try:
         yield _assert_cache_lock
@@ -203,12 +212,14 @@ def _get_or_create_bucket():
         return bucket
 
     current_app.logger.info("Creating RePEc bucket: %s", bucket_id)
+    # Pass SQL NULL explicitly so SQLAlchemy does not substitute the instance
+    # default quota/max-file-size column defaults on INSERT.
     bucket = Bucket(
         id=bucket_id,
         default_location=Location.get_default().id,
         default_storage_class=current_app.config["FILES_REST_DEFAULT_STORAGE_CLASS"],
-        quota_size=None,
-        max_file_size=None,
+        quota_size=null(),
+        max_file_size=null(),
     )
     try:
         db.session.add(bucket)
@@ -223,7 +234,7 @@ def _get_or_create_bucket():
 
 def _load_manifest(bucket, key_prefix):
     """Load the persisted manifest under ``key_prefix``, or return empty state."""
-    empty = {"version": 1, "series": {}, "series_meta": {}}
+    empty = {"version": 1, "revision": 0, "series": {}, "series_meta": {}}
     if bucket is None:
         return empty
     key = f"{key_prefix}/{MANIFEST_FILENAME}"
@@ -235,6 +246,7 @@ def _load_manifest(bucket, key_prefix):
     if not isinstance(data, dict):
         return empty
     data.setdefault("version", 1)
+    data.setdefault("revision", 0)
     data.setdefault("series", {})
     data.setdefault("series_meta", {})
     return data
@@ -263,9 +275,14 @@ def get_community_export_status(community_slug, archive_code, opt_in_generation=
     published = load_published_metadata(bucket, prefix)
     if published is None:
         return None
-    if opt_in_generation and published.get("opt_in_generation") != opt_in_generation:
-        return None
-    if ObjectVersion.get(bucket, f"{prefix}/{archive_code}arch.redif") is None:
+    if opt_in_generation is not None:
+        if not opt_in_generation or (
+            published.get("opt_in_generation") != opt_in_generation
+        ):
+            return None
+    files_map = published.get("files") or {}
+    arch_blob = files_map.get(f"{archive_code}arch.redif")
+    if not arch_blob or ObjectVersion.get(bucket, arch_blob) is None:
         return None
     return {
         "active": int(published.get("active", 0)),
@@ -291,6 +308,26 @@ def _prune_old_versions(bucket, key, commit=True):
         raise
 
 
+def _write_object_in_tx(bucket, key, payload_bytes, mimetype):
+    """Create a new ObjectVersion and prune excess versions inside the open tx."""
+    expected_checksum = f"md5:{hashlib.md5(payload_bytes).hexdigest()}"
+    existing = ObjectVersion.get(bucket, key)
+    if existing is not None and existing.file.checksum == expected_checksum:
+        _prune_old_versions(bucket, key, commit=False)
+        return False
+
+    version = ObjectVersion.create(
+        bucket=bucket,
+        key=key,
+        mimetype=mimetype,
+    )
+    version.set_contents(BytesIO(payload_bytes), size=len(payload_bytes))
+    db.session.add(version)
+    db.session.flush()
+    _prune_old_versions(bucket, key, commit=False)
+    return True
+
+
 def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
     """Store ``payload_bytes`` at ``key`` only if content changed.
 
@@ -298,50 +335,137 @@ def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
     cleanup is repaired idempotently on retry. Returns True if a new
     ObjectVersion was created, False if unchanged.
     """
-    expected_checksum = f"md5:{hashlib.md5(payload_bytes).hexdigest()}"
-    existing = ObjectVersion.get(bucket, key)
-    if existing is not None and existing.file.checksum == expected_checksum:
-        _prune_old_versions(bucket, key, commit=True)
-        return False
-
     try:
-        version = ObjectVersion.create(
-            bucket=bucket,
-            key=key,
-            mimetype=mimetype,
-        )
-        version.set_contents(BytesIO(payload_bytes), size=len(payload_bytes))
-        db.session.add(version)
-        db.session.flush()
-        _prune_old_versions(bucket, key, commit=False)
+        changed = _write_object_in_tx(bucket, key, payload_bytes, mimetype)
         db.session.commit()
     except Exception:
         db.session.rollback()
         raise
+    return changed
 
-    return True
+
+def _stage_blob(bucket, storage_prefix, payload_bytes):
+    """Store an immutable content-addressed ReDIF blob and return its key."""
+    digest = hashlib.md5(payload_bytes).hexdigest()
+    blob_key = f"{storage_prefix}/blobs/{digest}.redif"
+    _write_object_if_changed(bucket, blob_key, payload_bytes, REDIF_MIMETYPE)
+    return blob_key
 
 
-def _remove_obsolete_keys(bucket, key_prefix, valid_keys):
-    """Remove stale ``.redif`` files under ``key_prefix/`` no longer emitted."""
-    prefix = f"{key_prefix}/"
-    head_versions = (
-        ObjectVersion.get_by_bucket(bucket)
-        .filter(ObjectVersion.key.startswith(prefix))
-        .all()
-    )
-    obsolete = [
-        ov.key
-        for ov in head_versions
-        if ov.key.endswith(".redif") and ov.key not in valid_keys
-    ]
-    if not obsolete:
-        return
+def _commit_snapshot_atomically(
+    bucket_id,
+    storage_prefix,
+    expected_revision,
+    new_manifest,
+    published_meta,
+):
+    """Atomically publish manifest + snapshot pointer with DB-level revision fencing.
+
+    Acquires a transaction-scoped PostgreSQL advisory lock
+    (``pg_advisory_xact_lock``, PgBouncer transaction-pool safe), verifies the
+    committed revision still equals ``expected_revision``, updates both
+    ``.manifest.json`` and ``.published.json`` in one transaction, and cleans
+    up blobs superseded by this transition.
+    """
     try:
-        for key in obsolete:
-            for version in ObjectVersion.get_versions(bucket=bucket, key=key):
+        if db.engine.dialect.name == "postgresql":
+            db.session.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": _pg_advisory_lock_key(storage_prefix)},
+            )
+
+        db.session.expire_all()
+        bucket = Bucket.get(bucket_id)
+        if bucket is None:
+            raise RuntimeError(f"RePEc bucket '{bucket_id}' disappeared before commit.")
+
+        current_published = load_published_metadata(bucket, storage_prefix)
+        current_manifest = _load_manifest(bucket, storage_prefix)
+        current_revision = max(
+            int(current_published.get("revision", 0)) if current_published else 0,
+            int(current_manifest.get("revision", 0)) if current_manifest else 0,
+        )
+        if current_revision != expected_revision:
+            raise RuntimeError(
+                f"Concurrent RePEc export already published revision "
+                f"{current_revision} for '{storage_prefix}' "
+                f"(expected {expected_revision}); aborting stale commit."
+            )
+
+        # Skip bumping revision when neither manifest nor published snapshot changed.
+        prev_manifest_cmp = {
+            k: v for k, v in current_manifest.items() if k != "revision"
+        }
+        new_manifest_cmp = {k: v for k, v in new_manifest.items() if k != "revision"}
+        prev_pub_cmp = (
+            {k: v for k, v in current_published.items() if k != "revision"}
+            if current_published
+            else None
+        )
+        new_pub_cmp = {k: v for k, v in published_meta.items() if k != "revision"}
+
+        if (
+            current_published is not None
+            and prev_manifest_cmp == new_manifest_cmp
+            and prev_pub_cmp == new_pub_cmp
+        ):
+            _prune_old_versions(
+                bucket, f"{storage_prefix}/{MANIFEST_FILENAME}", commit=False
+            )
+            _prune_old_versions(
+                bucket, f"{storage_prefix}/{PUBLISHED_FILENAME}", commit=False
+            )
+            db.session.commit()
+            return expected_revision
+
+        new_revision = expected_revision + 1
+        manifest_payload = {**new_manifest, "revision": new_revision}
+        published_payload = {**published_meta, "revision": new_revision}
+
+        _write_object_in_tx(
+            bucket,
+            f"{storage_prefix}/{MANIFEST_FILENAME}",
+            json.dumps(manifest_payload, sort_keys=True).encode("utf-8"),
+            MANIFEST_MIMETYPE,
+        )
+        _write_object_in_tx(
+            bucket,
+            f"{storage_prefix}/{PUBLISHED_FILENAME}",
+            json.dumps(published_payload, sort_keys=True).encode("utf-8"),
+            MANIFEST_MIMETYPE,
+        )
+
+        # Remove blobs that belonged only to the immediately superseded snapshot
+        # plus any abandoned unreferenced blobs older than the lock timeout.
+        prev_blobs = set(((current_published or {}).get("files") or {}).values())
+        new_blobs = set((published_payload.get("files") or {}).values())
+        obsolete_keys = set(prev_blobs - new_blobs)
+
+        blobs_prefix = f"{storage_prefix}/blobs/"
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            seconds=current_app.config["REPEC_EXPORT_LOCK_TIMEOUT"]
+        )
+        all_prefix_heads = (
+            ObjectVersion.get_by_bucket(bucket)
+            .filter(ObjectVersion.key.startswith(blobs_prefix, autoescape=True))
+            .all()
+        )
+        for ov in all_prefix_heads:
+            if ov.key not in new_blobs and ov.updated is not None:
+                updated = (
+                    ov.updated
+                    if ov.updated.tzinfo is not None
+                    else ov.updated.replace(tzinfo=timezone.utc)
+                )
+                if updated < cutoff:
+                    obsolete_keys.add(ov.key)
+
+        for key in sorted(obsolete_keys):
+            for version in ObjectVersion.get_versions(bucket=bucket, key=key).all():
                 version.remove()
+
         db.session.commit()
+        return new_revision
     except Exception:
         db.session.rollback()
         raise
@@ -488,6 +612,12 @@ def export_archive(
     with _archive_export_lock(storage_prefix) as assert_lock:
         existing_bucket = bucket or Bucket.get(current_app.config["REPEC_BUCKET_UUID"])
         prev_manifest = _load_manifest(existing_bucket, storage_prefix)
+        prev_published = load_published_metadata(existing_bucket, storage_prefix)
+        expected_revision = max(
+            int(prev_published.get("revision", 0)) if prev_published else 0,
+            int(prev_manifest.get("revision", 0)) if prev_manifest else 0,
+        )
+        prev_files_map = dict((prev_published or {}).get("files") or {})
 
         series_map = archive_cfg["series"]
         communities = {cfg["community"] for cfg in series_map.values()}
@@ -524,8 +654,8 @@ def export_archive(
                     )
 
         generated_files = {}
-        generated_files[f"{storage_prefix}/{archive_code}arch.redif"] = (
-            format_archive_template(archive_code, archive_cfg, resolved_base_url)
+        generated_files[f"{archive_code}arch.redif"] = format_archive_template(
+            archive_code, archive_cfg, resolved_base_url
         )
 
         series_templates = []
@@ -658,7 +788,7 @@ def export_archive(
                 series_code, items_by_year, max_per_file
             )
             for fname, content in series_files.items():
-                generated_files[f"{storage_prefix}/{series_code}/{fname}"] = content
+                generated_files[f"{series_code}/{fname}"] = content
             new_manifest["series"][series_code] = new_series_manifest
 
         # Retire any previously published series removed from configuration
@@ -699,7 +829,7 @@ def export_archive(
                 retired_code, items_by_year, max_per_file
             )
             for fname, content in retired_files.items():
-                generated_files[f"{storage_prefix}/{retired_code}/{fname}"] = content
+                generated_files[f"{retired_code}/{fname}"] = content
             new_manifest["series"][retired_code] = retired_manifest
 
         if serialization_failures:
@@ -709,50 +839,37 @@ def export_archive(
                 "the previous archive state."
             )
 
-        generated_files[f"{storage_prefix}/{archive_code}seri.redif"] = "\n".join(
-            series_templates
-        )
+        generated_files[f"{archive_code}seri.redif"] = "\n".join(series_templates)
 
         bucket = existing_bucket or _get_or_create_bucket()
-        # Persist the recovery manifest before publishing .redif files so that
-        # a retry after a mid-export failure always knows every handle that may
-        # have been published and can emit withdrawn stubs if a record leaves.
-        assert_lock()
-        manifest_bytes = json.dumps(new_manifest, sort_keys=True).encode("utf-8")
-        _write_object_if_changed(
-            bucket,
-            f"{storage_prefix}/{MANIFEST_FILENAME}",
-            manifest_bytes,
-            MANIFEST_MIMETYPE,
-        )
-
+        # Stage all immutable content-addressed blobs first; live crawlers keep
+        # reading the previous .published.json snapshot until the single atomic
+        # fenced commit flips both .manifest.json and .published.json together.
+        staged_files_map = {}
         files_written = 0
-        for key, content in sorted(generated_files.items()):
+        for rel_path, content in sorted(generated_files.items()):
             assert_lock()
-            if _write_object_if_changed(
-                bucket, key, content.encode("utf-8"), REDIF_MIMETYPE
-            ):
+            blob_key = _stage_blob(bucket, storage_prefix, content.encode("utf-8"))
+            staged_files_map[rel_path] = blob_key
+            if prev_files_map.get(rel_path) != blob_key:
                 files_written += 1
 
-        assert_lock()
-        _remove_obsolete_keys(bucket, storage_prefix, set(generated_files))
-
-        # Advance completed-export metadata only after all files and cleanup finish.
-        assert_lock()
         published_meta = {
             "version": 1,
             "archive_code": archive_code,
             "opt_in_generation": opt_in_generation or "",
             "series": sorted(published_series_codes),
+            "files": staged_files_map,
             "active": total_active,
             "withdrawn": total_withdrawn,
         }
-        published_bytes = json.dumps(published_meta, sort_keys=True).encode("utf-8")
-        _write_object_if_changed(
-            bucket,
-            f"{storage_prefix}/{PUBLISHED_FILENAME}",
-            published_bytes,
-            MANIFEST_MIMETYPE,
+        assert_lock()
+        _commit_snapshot_atomically(
+            bucket_id=bucket.id,
+            storage_prefix=storage_prefix,
+            expected_revision=expected_revision,
+            new_manifest=new_manifest,
+            published_meta=published_meta,
         )
 
     current_app.logger.info(

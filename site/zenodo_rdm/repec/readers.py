@@ -15,6 +15,7 @@ from invenio_rdm_records.proxies import current_rdm_records_service
 from invenio_rdm_records.records.models import (
     RDMParentCommunity,
     RDMRecordMetadata,
+    RDMVersionsState,
     RecordDeletionStatusEnum,
 )
 
@@ -84,14 +85,19 @@ def iter_repec_communities(community_slug=None, require_verified=None):
 
 
 def community_has_live_records(community_slug):
-    """Return True if PostgreSQL has any live public record in ``community_slug``.
+    """Return True if PostgreSQL has any live latest public record in ``community_slug``.
 
-    Used by the zero-live export safety guard to distinguish an anomalous empty
-    OpenSearch scan from a community whose last live record was legitimately
-    removed or deleted.
+    Matches the ``allversions=False`` latest-version scope of
+    :func:`read_community_records` by joining :class:`RDMVersionsState` on
+    ``latest_id``, so restricting or deleting a record's latest version while
+    an older version remains public does not falsely trip the zero-live guard.
     """
     row = (
         db.session.query(RDMRecordMetadata.id)
+        .join(
+            RDMVersionsState,
+            RDMVersionsState.latest_id == RDMRecordMetadata.id,
+        )
         .join(
             RDMParentCommunity,
             RDMParentCommunity.record_id == RDMRecordMetadata.parent_id,

@@ -56,7 +56,7 @@ class RePEcSettingsSchema(Schema):
     software_series_code = SanitizedUnicode(load_default="", allow_none=True)
     software_series_name = SanitizedUnicode(load_default="", allow_none=True)
     dataset_series_type = SanitizedUnicode(load_default=None, allow_none=True)
-    opt_in_generation = SanitizedUnicode(load_default="", allow_none=True)
+    opt_in_generation = SanitizedUnicode(dump_only=True)
 
     @validates_schema
     def validate_settings(self, data, **kwargs):
@@ -86,7 +86,6 @@ class RePEcSettingsSchema(Schema):
         data["paper_series_name"] = _clean_opt_str(data.get("paper_series_name"))
         data["software_series_name"] = _clean_opt_str(data.get("software_series_name"))
         data["dataset_series_type"] = dataset_type
-        data["opt_in_generation"] = _clean_opt_str(data.get("opt_in_generation"))
 
         # Archive codes are intentionally NOT globally reserved across Zenodo
         # communities: RePEc (repec@repec.org) is the authoritative code registry

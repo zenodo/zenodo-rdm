@@ -18,6 +18,7 @@ from invenio_administration.permissions import administration_access_action
 from invenio_app import factory as app_factory
 from invenio_communities import current_communities
 from invenio_communities.cli import create_communities_custom_field
+from invenio_communities.communities import DefaultCommunityComponents
 from invenio_communities.communities.records.api import Community
 from invenio_pidstore.errors import PIDDoesNotExistError
 from invenio_rdm_records.cli import create_records_custom_field
@@ -40,6 +41,7 @@ from zenodo_rdm.generators import media_files_management_action
 from zenodo_rdm.legacy.requests.record_upgrade import LegacyRecordUpgrade
 from zenodo_rdm.permissions import ZenodoRDMRecordPermissionPolicy
 from zenodo_rdm.queryparser import ZENODO_LEGACY_SEARCH_MAP
+from zenodo_rdm.repec.components import RePEcCommunityComponent
 from zenodo_rdm.repec.custom_fields import (
     REPEC_COMMUNITIES_CUSTOM_FIELDS,
     REPEC_COMMUNITIES_NAMESPACES,
@@ -126,6 +128,9 @@ def app_config(app_config):
     app_config["RDM_CUSTOM_FIELDS_UI"] = CUSTOM_FIELDS_UI  #  UI components
     app_config["COMMUNITIES_NAMESPACES"] = REPEC_COMMUNITIES_NAMESPACES
     app_config["COMMUNITIES_CUSTOM_FIELDS"] = REPEC_COMMUNITIES_CUSTOM_FIELDS
+    app_config["COMMUNITIES_SERVICE_COMPONENTS"] = DefaultCommunityComponents + [
+        RePEcCommunityComponent,
+    ]
     app_config["RDM_PERMISSION_POLICY"] = ZenodoRDMRecordPermissionPolicy
     app_config["RDM_RECORD_CLS"] = ZenodoRDMRecord
     app_config["RDM_DRAFT_CLS"] = ZenodoRDMDraft

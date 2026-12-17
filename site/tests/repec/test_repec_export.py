@@ -14,12 +14,15 @@ from invenio_rdm_records.proxies import current_rdm_records_service as records_s
 
 from zenodo_rdm.repec.api import (
     _archive_export_lock,
+    _commit_snapshot_atomically,
     _write_object_if_changed,
     export_repec,
+    load_published_metadata,
     validate_archive_config,
 )
 from zenodo_rdm.repec.cli import repec as repec_cli
 from zenodo_rdm.repec.jobs import ExportRePEc
+from zenodo_rdm.repec.readers import community_has_live_records
 
 _HREF_RE = re.compile(r'<a\s+href="([^"]+)"')
 _ATTR_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s+\S")
@@ -235,6 +238,12 @@ def test_repec_export_and_crawler_walk(
     assert summary["znd"]["withdrawn"] == 0
     assert summary["znd"]["files_written"] == 4  # arch, seri, wpaper_2025, esoftw_2026
 
+    # Newly created RePEc bucket stays unlimited (SQL NULL, not instance defaults).
+    created_bucket = Bucket.get(bucket_id)
+    db.session.refresh(created_bucket)
+    assert created_bucket.quota_size is None
+    assert created_bucket.max_file_size is None
+
     # Second run with no changes must be a no-op (preserving ETag / Last-Modified).
     summary2 = export_repec()
     assert summary2["znd"]["files_written"] == 0
@@ -414,6 +423,7 @@ def test_repec_versioning_withdrawal_chunking_and_safety_guard(
     )
     p1_v2 = records_service.publish(system_identity, v2_draft.id)
     records_service.indexer.index(p1_v2._record, arguments={"refresh": True})
+    records_service.indexer.refresh()
 
     # Withdraw Paper Two by removing it from the community.
     p2_cid = p2._record.parent.pid.pid_value
@@ -525,7 +535,10 @@ def test_repec_versioning_withdrawal_chunking_and_safety_guard(
 
     # Bucket still serves the previous valid export untouched.
     bucket = Bucket.get(bucket_id)
-    assert ObjectVersion.get(bucket, "znd/zndarch.redif") is not None
+    published = load_published_metadata(bucket, "znd")
+    assert published is not None
+    assert "zndarch.redif" in published["files"]
+    assert client.get("/RePEc/znd/zndarch.redif").status_code == 200
 
     # JobType argument builder returns expected signature.
     assert ExportRePEc.build_task_arguments(None, archive_code="znd") == {
@@ -592,3 +605,128 @@ def test_repec_configurable_dataset_series_type(
     assert (
         _HREF_RE.findall(client.get("/RePEc/znd/esoftw/").get_data(as_text=True)) == []
     )
+
+
+def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
+    running_app,
+    app,
+    client,
+    community,
+    minimal_record,
+    monkeypatch,
+    mocker,
+):
+    """Atomic snapshot switching, DB-level revision fencing, and latest-version guard."""
+    slug = community.data["slug"]
+    bucket_id = uuid4()
+    monkeypatch.setitem(app.config, "REPEC_BUCKET_UUID", bucket_id)
+    monkeypatch.setitem(app.config, "REPEC_ARCHIVES", _archive_config(slug))
+    monkeypatch.setitem(app.config, "REPEC_MAX_TEMPLATES_PER_FILE", 2)
+    monkeypatch.setitem(app.config, "SITE_UI_URL", "https://zenodo.org")
+
+    p1 = _publish_with_file(
+        minimal_record,
+        community,
+        title="Snapshot Paper One",
+        rtype="publication",
+        pub_date="2025-01-10",
+        filename="s1.pdf",
+        content=b"%PDF-1.4 s1",
+    )
+    p2 = _publish_with_file(
+        minimal_record,
+        community,
+        title="Snapshot Paper Two",
+        rtype="publication",
+        pub_date="2025-02-10",
+        filename="s2.pdf",
+        content=b"%PDF-1.4 s2",
+    )
+
+    # Initial export fits into a single wpaper_2025.redif file (revision 1).
+    export_repec("znd")
+    assert _HREF_RE.findall(
+        client.get("/RePEc/znd/wpaper/").get_data(as_text=True)
+    ) == ["wpaper_2025.redif"]
+    prev_seri = client.get("/RePEc/znd/zndseri.redif").get_data(as_text=True)
+
+    # Adding a 3rd paper forces chunking (wpaper_2025_001/002). Simulate failure
+    # right after all blobs (including zndseri.redif & new chunks) are staged.
+    p3 = _publish_with_file(
+        minimal_record,
+        community,
+        title="Snapshot Paper Three",
+        rtype="publication",
+        pub_date="2025-03-10",
+        filename="s3.pdf",
+        content=b"%PDF-1.4 s3",
+    )
+    mocker.patch(
+        "zenodo_rdm.repec.api._commit_snapshot_atomically",
+        side_effect=RuntimeError("commit failure after blob staging"),
+    )
+    with pytest.raises(RuntimeError, match="commit failure"):
+        export_repec("znd")
+    mocker.stopall()
+
+    # Crawlers still see ONLY the completed revision-1 snapshot (no duplicate chunks).
+    assert _HREF_RE.findall(
+        client.get("/RePEc/znd/wpaper/").get_data(as_text=True)
+    ) == ["wpaper_2025.redif"]
+    assert client.get("/RePEc/znd/wpaper/wpaper_2025_001.redif").status_code == 404
+    assert client.get("/RePEc/znd/zndseri.redif").get_data(as_text=True) == prev_seri
+
+    # Paused/expired exporter race: Export A stalls before commit while Export B
+    # advances revision to 2; resuming A is fenced by PostgreSQL revision check.
+    bucket = Bucket.get(bucket_id)
+    prev_pub = load_published_metadata(bucket, "znd")
+    assert prev_pub["revision"] == 1
+    export_repec("znd")
+    curr_pub = load_published_metadata(Bucket.get(bucket_id), "znd")
+    assert curr_pub["revision"] == 2
+    assert _HREF_RE.findall(
+        client.get("/RePEc/znd/wpaper/").get_data(as_text=True)
+    ) == [
+        "wpaper_2025_001.redif",
+        "wpaper_2025_002.redif",
+    ]
+    with pytest.raises(RuntimeError, match="already published revision 2"):
+        _commit_snapshot_atomically(
+            bucket_id=bucket_id,
+            storage_prefix="znd",
+            expected_revision=1,
+            new_manifest={"version": 1, "series": {}, "series_meta": {}},
+            published_meta=prev_pub,
+        )
+    # Newer revision 2 remained intact.
+    assert load_published_metadata(Bucket.get(bucket_id), "znd")["revision"] == 2
+
+    # Zero-live guard respects latest version: remove p2 & p3, and publish a
+    # restricted v2 of p1 while older v1 stays public.
+    for rec_item in (p2, p3):
+        rec = records_service.record_cls.pid.resolve(rec_item.id)
+        rec.parent.communities.remove(community._record)
+        rec.parent.commit()
+        rec.commit()
+        db.session.commit()
+        records_service.indexer.index(rec, arguments={"refresh": True})
+
+    v2_draft = records_service.new_version(system_identity, p1.id)
+    v2_data = v2_draft.to_dict()
+    v2_data["access"] = {"record": "restricted", "files": "restricted"}
+    records_service.update_draft(system_identity, v2_draft.id, v2_data)
+    records_service.draft_files.init_files(
+        system_identity, v2_draft.id, data=[{"key": "s1_v2.pdf"}]
+    )
+    records_service.draft_files.set_file_content(
+        system_identity, v2_draft.id, "s1_v2.pdf", BytesIO(b"%PDF-1.4 v2")
+    )
+    records_service.draft_files.commit_file(system_identity, v2_draft.id, "s1_v2.pdf")
+    p1_v2 = records_service.publish(system_identity, v2_draft.id)
+    records_service.indexer.index(p1_v2._record, arguments={"refresh": True})
+    records_service.indexer.refresh()
+
+    assert community_has_live_records(slug) is False
+    withdraw_summary = export_repec("znd")
+    assert withdraw_summary["znd"]["records"] == 0
+    assert withdraw_summary["znd"]["withdrawn"] == 3
