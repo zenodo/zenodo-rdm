@@ -309,12 +309,16 @@ def _prune_old_versions(bucket, key, commit=True):
 
 
 def _write_object_in_tx(bucket, key, payload_bytes, mimetype):
-    """Create a new ObjectVersion and prune excess versions inside the open tx."""
+    """Create a new ObjectVersion and prune excess versions inside the open tx.
+
+    Returns ``(changed, created_storage)`` so callers can clean up any
+    uncommitted physical file if the surrounding transaction rolls back.
+    """
     expected_checksum = f"md5:{hashlib.md5(payload_bytes).hexdigest()}"
     existing = ObjectVersion.get(bucket, key)
     if existing is not None and existing.file.checksum == expected_checksum:
         _prune_old_versions(bucket, key, commit=False)
-        return False
+        return False, None
 
     version = ObjectVersion.create(
         bucket=bucket,
@@ -322,10 +326,24 @@ def _write_object_in_tx(bucket, key, payload_bytes, mimetype):
         mimetype=mimetype,
     )
     version.set_contents(BytesIO(payload_bytes), size=len(payload_bytes))
+    created_storage = version.file.storage()
     db.session.add(version)
     db.session.flush()
     _prune_old_versions(bucket, key, commit=False)
-    return True
+    return True, created_storage
+
+
+def _cleanup_uncommitted_storages(storages):
+    """Delete physical files written inside a rolled-back transaction."""
+    for storage in storages:
+        if storage is None:
+            continue
+        try:
+            storage.delete()
+        except Exception:
+            current_app.logger.warning(
+                "Could not clean up rolled-back RePEc storage file", exc_info=True
+            )
 
 
 def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
@@ -335,11 +353,15 @@ def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
     cleanup is repaired idempotently on retry. Returns True if a new
     ObjectVersion was created, False if unchanged.
     """
+    created_storage = None
     try:
-        changed = _write_object_in_tx(bucket, key, payload_bytes, mimetype)
+        changed, created_storage = _write_object_in_tx(
+            bucket, key, payload_bytes, mimetype
+        )
         db.session.commit()
     except Exception:
         db.session.rollback()
+        _cleanup_uncommitted_storages([created_storage])
         raise
     return changed
 
@@ -350,6 +372,73 @@ def _stage_blob(bucket, storage_prefix, payload_bytes):
     blob_key = f"{storage_prefix}/blobs/{digest}.redif"
     _write_object_if_changed(bucket, blob_key, payload_bytes, REDIF_MIMETYPE)
     return blob_key
+
+
+def _extract_consistent_revision(manifest, published, storage_prefix):
+    """Return the shared revision of ``manifest`` and ``published`` or raise."""
+    man_rev = int(manifest.get("revision", 0)) if manifest else 0
+    if published is None:
+        if man_rev != 0:
+            raise RuntimeError(
+                f"Inconsistent RePEc state for '{storage_prefix}': "
+                f"manifest revision {man_rev} has no matching published snapshot."
+            )
+        return 0
+    pub_rev = int(published.get("revision", 0))
+    if man_rev != pub_rev:
+        raise RuntimeError(
+            f"Inconsistent RePEc state for '{storage_prefix}': "
+            f"manifest revision {man_rev} != published revision {pub_rev}."
+        )
+    return pub_rev
+
+
+def _read_consistent_state(bucket, storage_prefix):
+    """Read ``(manifest, published, revision)`` consistently under a brief xact lock."""
+    if bucket is None:
+        return _load_manifest(None, storage_prefix), None, 0
+
+    try:
+        if db.engine.dialect.name == "postgresql":
+            db.session.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": _pg_advisory_lock_key(storage_prefix)},
+            )
+        db.session.expire_all()
+        locked_bucket = Bucket.get(bucket.id)
+        manifest = _load_manifest(locked_bucket, storage_prefix)
+        published = load_published_metadata(locked_bucket, storage_prefix)
+        revision = _extract_consistent_revision(manifest, published, storage_prefix)
+        db.session.commit()
+        return manifest, published, revision
+    except Exception:
+        db.session.rollback()
+        raise
+
+
+def _sweep_abandoned_blobs_in_tx(bucket, storage_prefix, keep_blobs):
+    """Reclaim unreferenced blobs under ``storage_prefix/blobs/`` older than cutoff."""
+    blobs_prefix = f"{storage_prefix}/blobs/"
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        seconds=current_app.config["REPEC_EXPORT_LOCK_TIMEOUT"]
+    )
+    all_prefix_heads = (
+        ObjectVersion.get_by_bucket(bucket)
+        .filter(ObjectVersion.key.startswith(blobs_prefix, autoescape=True))
+        .all()
+    )
+    for ov in all_prefix_heads:
+        if ov.key not in keep_blobs and ov.updated is not None:
+            updated = (
+                ov.updated
+                if ov.updated.tzinfo is not None
+                else ov.updated.replace(tzinfo=timezone.utc)
+            )
+            if updated < cutoff:
+                for version in ObjectVersion.get_versions(
+                    bucket=bucket, key=ov.key
+                ).all():
+                    version.remove()
 
 
 def _commit_snapshot_atomically(
@@ -363,10 +452,12 @@ def _commit_snapshot_atomically(
 
     Acquires a transaction-scoped PostgreSQL advisory lock
     (``pg_advisory_xact_lock``, PgBouncer transaction-pool safe), verifies the
-    committed revision still equals ``expected_revision``, updates both
-    ``.manifest.json`` and ``.published.json`` in one transaction, and cleans
-    up blobs superseded by this transition.
+    committed manifest and published revisions both equal ``expected_revision``,
+    updates both ``.manifest.json`` and ``.published.json`` in one transaction,
+    cleans up any newly written physical metadata files if rollback occurs, and
+    sweeps aged unreferenced blobs (on both changed and unchanged exports).
     """
+    created_storages = []
     try:
         if db.engine.dialect.name == "postgresql":
             db.session.execute(
@@ -381,9 +472,8 @@ def _commit_snapshot_atomically(
 
         current_published = load_published_metadata(bucket, storage_prefix)
         current_manifest = _load_manifest(bucket, storage_prefix)
-        current_revision = max(
-            int(current_published.get("revision", 0)) if current_published else 0,
-            int(current_manifest.get("revision", 0)) if current_manifest else 0,
+        current_revision = _extract_consistent_revision(
+            current_manifest, current_published, storage_prefix
         )
         if current_revision != expected_revision:
             raise RuntimeError(
@@ -392,82 +482,42 @@ def _commit_snapshot_atomically(
                 f"(expected {expected_revision}); aborting stale commit."
             )
 
-        # Skip bumping revision when neither manifest nor published snapshot changed.
-        prev_manifest_cmp = {
-            k: v for k, v in current_manifest.items() if k != "revision"
-        }
-        new_manifest_cmp = {k: v for k, v in new_manifest.items() if k != "revision"}
-        prev_pub_cmp = (
-            {k: v for k, v in current_published.items() if k != "revision"}
-            if current_published
-            else None
-        )
-        new_pub_cmp = {k: v for k, v in published_meta.items() if k != "revision"}
-
-        if (
-            current_published is not None
-            and prev_manifest_cmp == new_manifest_cmp
-            and prev_pub_cmp == new_pub_cmp
-        ):
-            _prune_old_versions(
-                bucket, f"{storage_prefix}/{MANIFEST_FILENAME}", commit=False
-            )
-            _prune_old_versions(
-                bucket, f"{storage_prefix}/{PUBLISHED_FILENAME}", commit=False
-            )
-            db.session.commit()
-            return expected_revision
-
+        # Always advance the fencing revision on every completed export
+        # (including unchanged scans where files_written == 0) so a newer
+        # unchanged export still fences any older paused/expired exporter
+        # while sweeping aged unreferenced blobs.
         new_revision = expected_revision + 1
         manifest_payload = {**new_manifest, "revision": new_revision}
         published_payload = {**published_meta, "revision": new_revision}
 
-        _write_object_in_tx(
+        _, man_storage = _write_object_in_tx(
             bucket,
             f"{storage_prefix}/{MANIFEST_FILENAME}",
             json.dumps(manifest_payload, sort_keys=True).encode("utf-8"),
             MANIFEST_MIMETYPE,
         )
-        _write_object_in_tx(
+        if man_storage is not None:
+            created_storages.append(man_storage)
+
+        _, pub_storage = _write_object_in_tx(
             bucket,
             f"{storage_prefix}/{PUBLISHED_FILENAME}",
             json.dumps(published_payload, sort_keys=True).encode("utf-8"),
             MANIFEST_MIMETYPE,
         )
+        if pub_storage is not None:
+            created_storages.append(pub_storage)
 
-        # Remove blobs that belonged only to the immediately superseded snapshot
-        # plus any abandoned unreferenced blobs older than the lock timeout.
-        prev_blobs = set(((current_published or {}).get("files") or {}).values())
+        # Keep recently superseded blobs available for in-flight readers until
+        # they age past the cutoff; aged unreferenced blobs are swept here.
         new_blobs = set((published_payload.get("files") or {}).values())
-        obsolete_keys = set(prev_blobs - new_blobs)
-
-        blobs_prefix = f"{storage_prefix}/blobs/"
-        cutoff = datetime.now(timezone.utc) - timedelta(
-            seconds=current_app.config["REPEC_EXPORT_LOCK_TIMEOUT"]
-        )
-        all_prefix_heads = (
-            ObjectVersion.get_by_bucket(bucket)
-            .filter(ObjectVersion.key.startswith(blobs_prefix, autoescape=True))
-            .all()
-        )
-        for ov in all_prefix_heads:
-            if ov.key not in new_blobs and ov.updated is not None:
-                updated = (
-                    ov.updated
-                    if ov.updated.tzinfo is not None
-                    else ov.updated.replace(tzinfo=timezone.utc)
-                )
-                if updated < cutoff:
-                    obsolete_keys.add(ov.key)
-
-        for key in sorted(obsolete_keys):
-            for version in ObjectVersion.get_versions(bucket=bucket, key=key).all():
-                version.remove()
+        _sweep_abandoned_blobs_in_tx(bucket, storage_prefix, new_blobs)
 
         db.session.commit()
         return new_revision
     except Exception:
         db.session.rollback()
+        _cleanup_uncommitted_storages(created_storages)
         raise
 
 
@@ -611,11 +661,8 @@ def export_archive(
 
     with _archive_export_lock(storage_prefix) as assert_lock:
         existing_bucket = bucket or Bucket.get(current_app.config["REPEC_BUCKET_UUID"])
-        prev_manifest = _load_manifest(existing_bucket, storage_prefix)
-        prev_published = load_published_metadata(existing_bucket, storage_prefix)
-        expected_revision = max(
-            int(prev_published.get("revision", 0)) if prev_published else 0,
-            int(prev_manifest.get("revision", 0)) if prev_manifest else 0,
+        prev_manifest, prev_published, expected_revision = _read_consistent_state(
+            existing_bucket, storage_prefix
         )
         prev_files_map = dict((prev_published or {}).get("files") or {})
 

@@ -3,7 +3,7 @@
 """Tests for self-service Community Settings RePEc opt-in UI and endpoints."""
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -12,6 +12,7 @@ import pytest
 from invenio_access.permissions import system_identity
 from invenio_communities.proxies import current_communities
 from invenio_db import db
+from invenio_files_rest.models import ObjectVersion
 from invenio_rdm_records.proxies import current_rdm_records_service as records_service
 from jinja2 import ChoiceLoader, FileSystemLoader
 from marshmallow import ValidationError
@@ -711,15 +712,42 @@ def test_community_sql_prefix_escaping_with_underscore_slugs(
     )
 
     export_repec()
-    # Re-exporting econ_a must never delete or affect econxa's blobs.
+
+    # Age econxa's blobs past the cleanup cutoff and mutate econ_a's snapshot so
+    # econ_a's re-export actively runs the prefix sweep; without autoescape=True,
+    # SQL LIKE 'communities/econ_a/%' would match and delete econxa's aged blobs.
+    aged_ts = datetime.now(timezone.utc) - timedelta(
+        seconds=app.config["REPEC_EXPORT_LOCK_TIMEOUT"] + 300
+    )
+    updated_count = (
+        db.session.query(ObjectVersion)
+        .filter(
+            ObjectVersion.bucket_id == bucket_id,
+            ObjectVersion.key.startswith(
+                "communities/econxa/znd/blobs/", autoescape=True
+            ),
+        )
+        .update({"updated": aged_ts}, synchronize_session=False)
+    )
+    assert updated_count >= 1
+    db.session.commit()
+    db.session.expire_all()
+
+    _publish_with_file(
+        minimal_record,
+        c_under,
+        title="Underscore Paper Two",
+        rtype="publication",
+        pub_date="2025-07-01",
+        filename="u2.pdf",
+        content=b"%PDF-1.4 u2",
+    )
+
     export_repec(community_slug="econ_a")
     crawler = app.test_client()
-    assert (
-        crawler.get(
-            "/communities/econ_a/RePEc/znd/wpaper/wpaper_2025.redif"
-        ).status_code
-        == 200
-    )
+    res_under = crawler.get("/communities/econ_a/RePEc/znd/wpaper/wpaper_2025.redif")
+    assert res_under.status_code == 200
+    assert "Underscore Paper Two" in res_under.get_data(as_text=True)
     res_plain = crawler.get("/communities/econxa/RePEc/znd/wpaper/wpaper_2025.redif")
     assert res_plain.status_code == 200
     assert "Plain Paper" in res_plain.get_data(as_text=True)

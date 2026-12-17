@@ -257,11 +257,24 @@ def _serve_series_directory(series_code, published, title_path, revalidate=False
     )
 
 
-def _serve_published_file(rel_path, published, revalidate=False):
-    """Serve one ``.redif`` file from the completed snapshot's file map."""
+def _serve_published_file(rel_path, published, revalidate=False, reload_snapshot=None):
+    """Serve one ``.redif`` file from the completed snapshot's file map.
+
+    If the blob was just reclaimed by a concurrent snapshot transition, retry
+    once against the freshly loaded eligible snapshot before returning 404.
+    """
     blob_key = published["files"].get(rel_path)
     if not blob_key:
         abort(404)
+    bucket = _get_bucket()
+    if bucket is None:
+        abort(404)
+    if ObjectVersion.get(bucket, blob_key) is None and reload_snapshot is not None:
+        db.session.expire_all()
+        fresh_published = reload_snapshot()
+        blob_key = fresh_published["files"].get(rel_path)
+        if not blob_key:
+            abort(404)
     return _serve_redif_object(blob_key, revalidate=revalidate)
 
 
@@ -305,7 +318,11 @@ def get_archive_file(archive_code, filename):
     allowed = {f"{archive_code}arch.redif", f"{archive_code}seri.redif"}
     if filename not in allowed:
         abort(404)
-    return _serve_published_file(filename, published)
+    return _serve_published_file(
+        filename,
+        published,
+        reload_snapshot=lambda: _get_published_admin_archive(archive_code),
+    )
 
 
 def list_series(archive_code, series_code):
@@ -324,7 +341,11 @@ def get_series_file(archive_code, series_code, filename):
         abort(404)
     if not REDIF_FILENAME_RE.match(filename):
         abort(404)
-    return _serve_published_file(f"{series_code}/{filename}", published)
+    return _serve_published_file(
+        f"{series_code}/{filename}",
+        published,
+        reload_snapshot=lambda: _get_published_admin_archive(archive_code),
+    )
 
 
 #
@@ -361,7 +382,14 @@ def get_community_archive_file(community_slug, archive_code, filename):
     allowed = {f"{code}arch.redif", f"{code}seri.redif"}
     if filename not in allowed:
         abort(404)
-    return _serve_published_file(filename, published, revalidate=True)
+    return _serve_published_file(
+        filename,
+        published,
+        revalidate=True,
+        reload_snapshot=lambda: _get_published_community_archive(
+            community_slug, archive_code
+        )[1],
+    )
 
 
 def list_community_series(community_slug, archive_code, series_code):
@@ -384,7 +412,12 @@ def get_community_series_file(community_slug, archive_code, series_code, filenam
     if not REDIF_FILENAME_RE.match(filename):
         abort(404)
     return _serve_published_file(
-        f"{series_code}/{filename}", published, revalidate=True
+        f"{series_code}/{filename}",
+        published,
+        revalidate=True,
+        reload_snapshot=lambda: _get_published_community_archive(
+            community_slug, archive_code
+        )[1],
     )
 
 

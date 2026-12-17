@@ -3,7 +3,9 @@
 """Integration tests for ZenodoRDM RePEc archive export and HTTP views."""
 
 import re
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -15,6 +17,8 @@ from invenio_rdm_records.proxies import current_rdm_records_service as records_s
 from zenodo_rdm.repec.api import (
     _archive_export_lock,
     _commit_snapshot_atomically,
+    _extract_consistent_revision,
+    _stage_blob,
     _write_object_if_changed,
     export_repec,
     load_published_metadata,
@@ -23,6 +27,7 @@ from zenodo_rdm.repec.api import (
 from zenodo_rdm.repec.cli import repec as repec_cli
 from zenodo_rdm.repec.jobs import ExportRePEc
 from zenodo_rdm.repec.readers import community_has_live_records
+from zenodo_rdm.repec.views import _serve_published_file
 
 _HREF_RE = re.compile(r'<a\s+href="([^"]+)"')
 _ATTR_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s+\S")
@@ -700,6 +705,82 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
         )
     # Newer revision 2 remained intact.
     assert load_published_metadata(Bucket.get(bucket_id), "znd")["revision"] == 2
+
+    # Mismatched manifest vs published revision is rejected cleanly.
+    with pytest.raises(RuntimeError, match="Inconsistent RePEc state"):
+        _extract_consistent_revision({"revision": 1}, {"revision": 2}, "znd")
+
+    # Unchanged export sweeps aged abandoned blobs AND advances the fencing
+    # revision (while leaving .redif blobs untouched, files_written == 0), so
+    # an older paused export from revision 2 cannot publish after it.
+    abandoned_key = _stage_blob(Bucket.get(bucket_id), "znd", b"abandoned blob\n")
+    aged_ts = datetime.now(timezone.utc) - timedelta(
+        seconds=app.config["REPEC_EXPORT_LOCK_TIMEOUT"] + 300
+    )
+    db.session.query(ObjectVersion).filter(
+        ObjectVersion.bucket_id == bucket_id,
+        ObjectVersion.key == abandoned_key,
+    ).update({"updated": aged_ts}, synchronize_session=False)
+    db.session.commit()
+    db.session.expire_all()
+    unchanged_summary = export_repec("znd")
+    assert unchanged_summary["znd"]["files_written"] == 0
+    assert ObjectVersion.get(Bucket.get(bucket_id), abandoned_key) is None
+    assert load_published_metadata(Bucket.get(bucket_id), "znd")["revision"] == 3
+    with pytest.raises(RuntimeError, match="already published revision 3"):
+        _commit_snapshot_atomically(
+            bucket_id=bucket_id,
+            storage_prefix="znd",
+            expected_revision=2,
+            new_manifest={"version": 1, "series": {}, "series_meta": {}},
+            published_meta=curr_pub,
+        )
+
+    # Rollback during atomic metadata commit deletes uncommitted physical files.
+    written_uris = []
+    orig_write_in_tx = __import__(
+        "zenodo_rdm.repec.api", fromlist=["_write_object_in_tx"]
+    )._write_object_in_tx
+
+    def _fail_on_published(bkt, k, payload, mime):
+        if k.endswith(".published.json"):
+            raise RuntimeError("simulated published write failure")
+        changed, storage = orig_write_in_tx(bkt, k, payload, mime)
+        if storage is not None:
+            written_uris.append(storage.fileurl)
+        return changed, storage
+
+    mocker.patch(
+        "zenodo_rdm.repec.api._write_object_in_tx", side_effect=_fail_on_published
+    )
+    with pytest.raises(RuntimeError, match="simulated published write failure"):
+        _commit_snapshot_atomically(
+            bucket_id=bucket_id,
+            storage_prefix="znd",
+            expected_revision=3,
+            new_manifest={"version": 1, "series": {"changed": {}}, "series_meta": {}},
+            published_meta={**curr_pub, "active": 99},
+        )
+    mocker.stopall()
+    assert written_uris
+    assert not Path(written_uris[0]).exists()
+
+    # In-flight reader retries against the current snapshot if a superseded blob
+    # disappeared right before ObjectVersion lookup.
+    stale_snapshot = {
+        **curr_pub,
+        "files": {**curr_pub["files"], "zndarch.redif": "znd/blobs/missing.redif"},
+    }
+    with app.test_request_context("/RePEc/znd/zndarch.redif"):
+        res_retry = _serve_published_file(
+            "zndarch.redif",
+            stale_snapshot,
+            reload_snapshot=lambda: load_published_metadata(
+                Bucket.get(bucket_id), "znd"
+            ),
+        )
+    assert res_retry.status_code == 200
+    assert b"Handle: RePEc:znd" in res_retry.data
 
     # Zero-live guard respects latest version: remove p2 & p3, and publish a
     # restricted v2 of p1 while older v1 stays public.
