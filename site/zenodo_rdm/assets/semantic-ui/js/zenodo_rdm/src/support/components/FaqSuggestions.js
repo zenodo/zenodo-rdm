@@ -225,7 +225,7 @@ export default function FaqSuggestions({ query }) {
   }
 
   return (
-    <div className="label-padding rel-mb-1">
+    <div className="label-padding rel-mb-1 rel-mt-1">
       <Message info className="faq-suggestions">
         <MessageHeader>Check the following before opening a ticket</MessageHeader>
         <p>
