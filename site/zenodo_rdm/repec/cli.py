@@ -20,19 +20,27 @@ def repec():
     "archive_code",
     type=str,
     default=None,
-    help="Export only a specific 3-character RePEc archive code.",
+    help="Export only a specific admin-configured 3-character RePEc archive code.",
+)
+@click.option(
+    "-c",
+    "--community",
+    "community_slug",
+    type=str,
+    default=None,
+    help="Export only a specific opted-in community by slug.",
 )
 @with_appcontext
-def export_command(archive_code):
-    """Export configured RePEc archive(s) to the RePEc storage bucket."""
+def export_command(archive_code, community_slug):
+    """Export configured RePEc archives and opted-in communities."""
     try:
-        summary = export_repec(archive_code=archive_code)
+        summary = export_repec(archive_code=archive_code, community_slug=community_slug)
     except Exception as exc:
         raise click.ClickException(f"Error exporting RePEc archives: {exc}") from exc
 
-    for code, stats in summary.items():
+    for key, stats in summary.items():
         click.secho(
-            f"Exported RePEc:{code}: "
+            f"Exported RePEc:{key}: "
             f"{stats['records']} active, {stats['withdrawn']} withdrawn, "
             f"{stats['files_written']} file(s) updated.",
             fg="green",

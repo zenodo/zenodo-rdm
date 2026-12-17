@@ -8,6 +8,6 @@ from zenodo_rdm.repec import api
 
 
 @shared_task
-def export_repec(archive_code=None):
-    """Export one or all configured RePEc archives."""
-    return api.export_repec(archive_code=archive_code)
+def export_repec(archive_code=None, community_slug=None):
+    """Export configured RePEc archives and/or opted-in communities."""
+    return api.export_repec(archive_code=archive_code, community_slug=community_slug)

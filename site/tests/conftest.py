@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2022-2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Pytest fixtures."""
+
 from collections import namedtuple
 
 import pytest
@@ -16,6 +17,7 @@ from invenio_accounts.models import Role
 from invenio_administration.permissions import administration_access_action
 from invenio_app import factory as app_factory
 from invenio_communities import current_communities
+from invenio_communities.cli import create_communities_custom_field
 from invenio_communities.communities.records.api import Community
 from invenio_pidstore.errors import PIDDoesNotExistError
 from invenio_rdm_records.cli import create_records_custom_field
@@ -38,6 +40,10 @@ from zenodo_rdm.generators import media_files_management_action
 from zenodo_rdm.legacy.requests.record_upgrade import LegacyRecordUpgrade
 from zenodo_rdm.permissions import ZenodoRDMRecordPermissionPolicy
 from zenodo_rdm.queryparser import ZENODO_LEGACY_SEARCH_MAP
+from zenodo_rdm.repec.custom_fields import (
+    REPEC_COMMUNITIES_CUSTOM_FIELDS,
+    REPEC_COMMUNITIES_NAMESPACES,
+)
 from zenodo_rdm.resources import record_serializers
 from zenodo_rdm.serializers import ZenodoDataciteJSONSerializer
 
@@ -118,6 +124,8 @@ def app_config(app_config):
     app_config["RDM_NAMESPACES"] = NAMESPACES
     app_config["RDM_CUSTOM_FIELDS"] = CUSTOM_FIELDS
     app_config["RDM_CUSTOM_FIELDS_UI"] = CUSTOM_FIELDS_UI  #  UI components
+    app_config["COMMUNITIES_NAMESPACES"] = REPEC_COMMUNITIES_NAMESPACES
+    app_config["COMMUNITIES_CUSTOM_FIELDS"] = REPEC_COMMUNITIES_CUSTOM_FIELDS
     app_config["RDM_PERMISSION_POLICY"] = ZenodoRDMRecordPermissionPolicy
     app_config["RDM_RECORD_CLS"] = ZenodoRDMRecord
     app_config["RDM_DRAFT_CLS"] = ZenodoRDMDraft
@@ -750,7 +758,8 @@ def relation_type_v(app, relation_type):
 @pytest.fixture(scope="function")
 def initialise_custom_fields(app, db, location, cli_runner):
     """Fixture initialises custom fields."""
-    return cli_runner(create_records_custom_field)
+    cli_runner(create_records_custom_field)
+    return cli_runner(create_communities_custom_field)
 
 
 @pytest.fixture()

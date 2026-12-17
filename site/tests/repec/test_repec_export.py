@@ -12,7 +12,11 @@ from invenio_db import db
 from invenio_files_rest.models import Bucket, ObjectVersion
 from invenio_rdm_records.proxies import current_rdm_records_service as records_service
 
-from zenodo_rdm.repec.api import export_repec, validate_archive_config
+from zenodo_rdm.repec.api import (
+    _archive_export_lock,
+    export_repec,
+    validate_archive_config,
+)
 from zenodo_rdm.repec.cli import repec as repec_cli
 from zenodo_rdm.repec.jobs import ExportRePEc
 
@@ -455,10 +459,24 @@ def test_repec_versioning_withdrawal_chunking_and_safety_guard(
         assert w_kv["Note"] == "This item has been withdrawn."
         assert "File-URL" not in w_kv
 
+    # Concurrent export lock prevents overlapping runs for the same archive.
+    with _archive_export_lock("znd"):
+        with pytest.raises(RuntimeError, match="already running"):
+            export_repec("znd")
+
+    # Serialization failure aborts before writing so prior archive stays intact.
+    mocker.patch(
+        "zenodo_rdm.repec.api.ZenodoReDIFSchema.dump",
+        side_effect=ValueError("boom"),
+    )
+    with pytest.raises(RuntimeError, match="Could not serialize 1 record"):
+        export_repec("znd")
+    mocker.stopall()
+
     # Safety guard: unexpected empty community scan aborts instead of mass-withdrawing.
     mocker.patch(
         "zenodo_rdm.repec.api.read_community_records",
-        return_value=(0, iter([])),
+        return_value=iter([]),
     )
     with pytest.raises(RuntimeError, match="accidental mass withdrawal"):
         export_repec("znd")
@@ -469,16 +487,18 @@ def test_repec_versioning_withdrawal_chunking_and_safety_guard(
 
     # JobType argument builder returns expected signature.
     assert ExportRePEc.build_task_arguments(None, archive_code="znd") == {
-        "archive_code": "znd"
+        "archive_code": "znd",
+        "community_slug": None,
     }
 
 
 def test_repec_configurable_dataset_series_type(
     running_app,
+    app,
     client,
     community,
     minimal_record,
-    set_app_config_fn_scoped,
+    monkeypatch,
 ):
     """REPEC_DATASET_SERIES_TYPE controls dataset routing and future ReDIF types."""
     slug = community.data["slug"]
@@ -494,14 +514,10 @@ def test_repec_configurable_dataset_series_type(
     ds_cid = dataset._record.parent.pid.pid_value
 
     # Excluding datasets by default (REPEC_DATASET_SERIES_TYPE = None).
-    set_app_config_fn_scoped(
-        {
-            "REPEC_BUCKET_UUID": uuid4(),
-            "REPEC_ARCHIVES": _archive_config(slug),
-            "REPEC_DATASET_SERIES_TYPE": None,
-            "SITE_UI_URL": "https://zenodo.org",
-        }
-    )
+    monkeypatch.setitem(app.config, "REPEC_BUCKET_UUID", uuid4())
+    monkeypatch.setitem(app.config, "REPEC_ARCHIVES", _archive_config(slug))
+    monkeypatch.setitem(app.config, "REPEC_DATASET_SERIES_TYPE", None)
+    monkeypatch.setitem(app.config, "SITE_UI_URL", "https://zenodo.org")
     summary_excluded = export_repec("znd")
     assert summary_excluded["znd"]["records"] == 0
 
@@ -513,19 +529,14 @@ def test_repec_configurable_dataset_series_type(
         "description": "Economic research datasets archived on Zenodo.",
         "type": "ReDIF-Dataset",
     }
-    set_app_config_fn_scoped(
-        {
-            "REPEC_BUCKET_UUID": uuid4(),
-            "REPEC_ARCHIVES": future_archives,
-            "REPEC_SUPPORTED_SERIES_TYPES": (
-                "ReDIF-Paper",
-                "ReDIF-Software",
-                "ReDIF-Dataset",
-            ),
-            "REPEC_DATASET_SERIES_TYPE": "ReDIF-Dataset",
-            "SITE_UI_URL": "https://zenodo.org",
-        }
+    monkeypatch.setitem(app.config, "REPEC_BUCKET_UUID", uuid4())
+    monkeypatch.setitem(app.config, "REPEC_ARCHIVES", future_archives)
+    monkeypatch.setitem(
+        app.config,
+        "REPEC_SUPPORTED_SERIES_TYPES",
+        ("ReDIF-Paper", "ReDIF-Software", "ReDIF-Dataset"),
     )
+    monkeypatch.setitem(app.config, "REPEC_DATASET_SERIES_TYPE", "ReDIF-Dataset")
     summary_future = export_repec("znd")
     assert summary_future["znd"]["records"] == 1
 

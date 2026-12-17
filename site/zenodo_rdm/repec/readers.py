@@ -1,20 +1,90 @@
 # SPDX-FileCopyrightText: 2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Read community records for RePEc ReDIF export."""
+"""Read community records and opted-in communities for RePEc ReDIF export."""
 
 from flask import current_app
 from flask_principal import AnonymousIdentity, identity_changed
 from invenio_access.permissions import any_user
+from invenio_communities.communities.records.api import Community
 from invenio_communities.communities.records.models import CommunityMetadata
+from invenio_communities.communities.records.systemfields.deletion_status import (
+    CommunityDeletionStatusEnum,
+)
 from invenio_db import db
 from invenio_rdm_records.proxies import current_rdm_records_service
 
+from zenodo_rdm.repec.custom_fields import REPEC_SETTINGS_FIELD
+
+
+def _extract_opted_in_community(model, require_verified=True):
+    """Return normalized community dict if eligible for RePEc export, else None."""
+    if model is None or not model.slug:
+        return None
+    data = model.json or {}
+    access = data.get("access") or {}
+    if access.get("visibility") != "public":
+        return None
+    custom_fields = data.get("custom_fields") or {}
+    settings = custom_fields.get(REPEC_SETTINGS_FIELD)
+    if not isinstance(settings, dict) or not settings.get("enabled"):
+        return None
+    is_verified = bool(Community(data, model=model).is_verified)
+    if require_verified and not is_verified:
+        return None
+    metadata = data.get("metadata") or {}
+    return {
+        "id": str(model.id),
+        "slug": model.slug,
+        "title": metadata.get("title") or model.slug,
+        "description": metadata.get("description") or "",
+        "is_verified": is_verified,
+        "settings": settings,
+    }
+
+
+def get_repec_community(community_slug, require_verified=None):
+    """Return opted-in RePEc metadata for one community slug, or None."""
+    if require_verified is None:
+        require_verified = current_app.config["REPEC_REQUIRE_VERIFIED_COMMUNITY"]
+    model = (
+        db.session.query(CommunityMetadata)
+        .filter(
+            CommunityMetadata.slug == community_slug,
+            CommunityMetadata.deletion_status == CommunityDeletionStatusEnum.PUBLISHED,
+        )
+        .one_or_none()
+    )
+    return _extract_opted_in_community(model, require_verified=require_verified)
+
+
+def iter_repec_communities(community_slug=None, require_verified=None):
+    """Yield public opted-in communities configured for self-service RePEc export."""
+    if require_verified is None:
+        require_verified = current_app.config["REPEC_REQUIRE_VERIFIED_COMMUNITY"]
+    query = db.session.query(CommunityMetadata).filter(
+        CommunityMetadata.deletion_status == CommunityDeletionStatusEnum.PUBLISHED,
+        CommunityMetadata.slug.isnot(None),
+        CommunityMetadata.json["custom_fields"][REPEC_SETTINGS_FIELD]["enabled"]
+        .as_boolean()
+        .is_(True),
+    )
+    if community_slug is not None:
+        query = query.filter(CommunityMetadata.slug == community_slug)
+    query = query.order_by(CommunityMetadata.slug.asc())
+
+    for model in query.all():
+        info = _extract_opted_in_community(model, require_verified=require_verified)
+        if info is not None:
+            yield info
+
 
 def read_community_records(community_slug):
-    """Return the total count and a lazy stream of latest records in a community.
+    """Return a lazy stream of latest records in a community.
 
-    Includes public latest versions as well as tombstoned (deleted) records so
-    that previously published RePEc handles can be converted to withdrawn stubs.
+    Uses an anonymous identity with ``include_deleted=True`` (intentionally
+    bypassing ``read_deleted``) so that tombstoned latest versions are still
+    observed and converted into RePEc withdrawn stubs without exposing
+    restricted non-public records.
     """
     row = (
         db.session.query(CommunityMetadata.id)
@@ -40,9 +110,8 @@ def read_community_records(community_slug):
         None,
         q=f"parent.communities.ids:{community_id}",
     )
-    total = search[:0].extra(track_total_hits=True).execute().hits.total.value
     result = search.params(scroll="15m").scan()
-    hits = records.result_list(
+    return records.result_list(
         records,
         identity,
         result,
@@ -52,4 +121,3 @@ def read_community_records(community_slug):
         expandable_fields=records.expandable_fields,
         expand=False,
     ).hits
-    return total, hits

@@ -9,7 +9,7 @@ from zenodo_rdm.repec.tasks import export_repec
 
 
 class ExportRePEc(JobType):
-    """Scheduled job to rebuild configured RePEc ReDIF archives."""
+    """Scheduled job to rebuild configured and opted-in RePEc ReDIF archives."""
 
     task = export_repec
     description = _("Generate ReDIF metadata trees for configured RePEc archives")
@@ -19,4 +19,7 @@ class ExportRePEc(JobType):
     @classmethod
     def build_task_arguments(cls, job_obj, since=None, **kwargs):
         """Generate default job arguments."""
-        return {"archive_code": kwargs.get("archive_code")}
+        return {
+            "archive_code": kwargs.get("archive_code"),
+            "community_slug": kwargs.get("community_slug"),
+        }

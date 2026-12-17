@@ -1,0 +1,244 @@
+{#
+  SPDX-FileCopyrightText: 2026 CERN
+  SPDX-License-Identifier: GPL-3.0-or-later
+#}
+{% extends "invenio_communities/details/settings/base.html" %}
+{% set active_settings_menu_item = 'repec' %}
+
+{%- block settings_body %}
+  <div class="ui segment">
+    <h2 class="ui header">{{ _("RePEc integration") }}</h2>
+    <p>
+      {{ _("Publish ReDIF 1.0 metadata for this community so RePEc services (IDEAS, EconPapers, NEP) can harvest its papers, software, and replication packages directly from Zenodo.") }}
+    </p>
+
+    {% if saved %}
+      <div class="ui positive message">
+        <div class="header">{{ _("RePEc settings saved") }}</div>
+        <p>{{ _("Your RePEc configuration has been updated.") }}</p>
+      </div>
+    {% endif %}
+
+    {% if errors %}
+      <div class="ui error message">
+        <div class="header">{{ _("Please correct the highlighted fields") }}</div>
+        <ul class="list">
+          {% for field_name, field_errors in errors.items() %}
+            {% for err in field_errors %}
+              <li><strong>{{ field_name }}</strong>: {{ err }}</li>
+            {% endfor %}
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+
+    {% if require_verified and not is_verified %}
+      <div class="ui warning message">
+        <div class="header">{{ _("Community verification required") }}</div>
+        <p>
+          {{ _("You can save your RePEc settings now, but public ReDIF metadata will only be exported once this community is verified.") }}
+        </p>
+      </div>
+    {% endif %}
+
+    {% if archive_url %}
+      <div class="ui info message">
+        <div class="header">{{ _("RePEc archive URL") }}</div>
+        <p>
+          <code><a href="{{ archive_url }}">{{ archive_url }}</a></code>
+        </p>
+        {% if export_status %}
+          <p>
+            {{ _("Last export: %(active)d active, %(withdrawn)d withdrawn item(s).", active=export_status.active, withdrawn=export_status.withdrawn) }}
+          </p>
+        {% else %}
+          <p>
+            {{ _("Your ReDIF metadata tree will be generated on the next scheduled export run.") }}
+          </p>
+        {% endif %}
+        <p>
+          {{ _("Once your archive URL is live, register your archive code directly with RePEc by following the") }}
+          <a href="https://ideas.repec.org/stepbystep.html" target="_blank" rel="noopener noreferrer">{{ _("RePEc step-by-step registration guide") }}</a>.
+        </p>
+      </div>
+    {% endif %}
+
+    <form class="ui form" method="post" action="{{ url_for('zenodo_repec.community_settings', pid_value=community_ui['slug']) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+
+      <div class="field">
+        <div class="ui checkbox">
+          <input
+            type="checkbox"
+            id="repec-enabled"
+            name="enabled"
+            value="1"
+            {% if form_data.enabled %}checked{% endif %}
+          />
+          <label for="repec-enabled">
+            <strong>{{ _("Enable RePEc metadata export for this community") }}</strong>
+          </label>
+        </div>
+      </div>
+
+      <h3 class="ui dividing header">{{ _("Archive settings") }}</h3>
+
+      <div class="two fields">
+        <div class="field {% if errors.get('archive_code') %}error{% endif %}">
+          <label for="repec-archive-code">{{ _("RePEc archive code") }}</label>
+          <input
+            id="repec-archive-code"
+            type="text"
+            name="archive_code"
+            maxlength="3"
+            placeholder="znd"
+            value="{{ form_data.archive_code }}"
+          />
+          <small class="text-muted">
+            {{ _("3 lowercase letters or digits assigned by repec@repec.org.") }}
+          </small>
+        </div>
+        <div class="field {% if errors.get('maintainer_email') %}error{% endif %}">
+          <label for="repec-maintainer-email">{{ _("Maintainer email") }}</label>
+          <input
+            id="repec-maintainer-email"
+            type="email"
+            name="maintainer_email"
+            placeholder="repec-maintainer@example.org"
+            value="{{ form_data.maintainer_email }}"
+          />
+          <small class="text-muted">
+            {{ _("Contact address listed in ReDIF templates for RePEc administrators.") }}
+          </small>
+        </div>
+      </div>
+
+      <div class="two fields">
+        <div class="field {% if errors.get('maintainer_name') %}error{% endif %}">
+          <label for="repec-maintainer-name">{{ _("Maintainer name") }}</label>
+          <input
+            id="repec-maintainer-name"
+            type="text"
+            name="maintainer_name"
+            placeholder="{{ community_ui['metadata']['title'] }}"
+            value="{{ form_data.maintainer_name }}"
+          />
+        </div>
+        <div class="field {% if errors.get('provider_name') %}error{% endif %}">
+          <label for="repec-provider-name">{{ _("Provider name") }}</label>
+          <input
+            id="repec-provider-name"
+            type="text"
+            name="provider_name"
+            placeholder="{{ community_ui['metadata']['title'] }}"
+            value="{{ form_data.provider_name }}"
+          />
+        </div>
+      </div>
+
+      <div class="two fields">
+        <div class="field {% if errors.get('provider_homepage') %}error{% endif %}">
+          <label for="repec-provider-homepage">{{ _("Provider homepage") }}</label>
+          <input
+            id="repec-provider-homepage"
+            type="url"
+            name="provider_homepage"
+            placeholder="{{ default_homepage }}"
+            value="{{ form_data.provider_homepage }}"
+          />
+        </div>
+        <div class="field {% if errors.get('provider_institution') %}error{% endif %}">
+          <label for="repec-provider-institution">{{ _("Provider institution (EDIRC handle, optional)") }}</label>
+          <input
+            id="repec-provider-institution"
+            type="text"
+            name="provider_institution"
+            placeholder="RePEc:edi:ideaaea"
+            value="{{ form_data.provider_institution }}"
+          />
+        </div>
+      </div>
+
+      <h3 class="ui dividing header">{{ _("Series settings") }}</h3>
+
+      <div class="two fields">
+        <div class="field {% if errors.get('paper_series_code') %}error{% endif %}">
+          <label for="repec-paper-code">{{ _("Paper series code (ReDIF-Paper)") }}</label>
+          <input
+            id="repec-paper-code"
+            type="text"
+            name="paper_series_code"
+            maxlength="6"
+            placeholder="wpaper"
+            value="{{ form_data.paper_series_code }}"
+          />
+          <small class="text-muted">
+            {{ _("6 lowercase letters or digits (leave blank to omit publications).") }}
+          </small>
+        </div>
+        <div class="field {% if errors.get('paper_series_name') %}error{% endif %}">
+          <label for="repec-paper-name">{{ _("Paper series name") }}</label>
+          <input
+            id="repec-paper-name"
+            type="text"
+            name="paper_series_name"
+            placeholder="{{ community_ui['metadata']['title'] }} Working Papers"
+            value="{{ form_data.paper_series_name }}"
+          />
+        </div>
+      </div>
+
+      <div class="two fields">
+        <div class="field {% if errors.get('software_series_code') %}error{% endif %}">
+          <label for="repec-software-code">{{ _("Software series code (ReDIF-Software)") }}</label>
+          <input
+            id="repec-software-code"
+            type="text"
+            name="software_series_code"
+            maxlength="6"
+            placeholder="esoftw"
+            value="{{ form_data.software_series_code }}"
+          />
+          <small class="text-muted">
+            {{ _("6 lowercase letters or digits (leave blank to omit software/code).") }}
+          </small>
+        </div>
+        <div class="field {% if errors.get('software_series_name') %}error{% endif %}">
+          <label for="repec-software-name">{{ _("Software series name") }}</label>
+          <input
+            id="repec-software-name"
+            type="text"
+            name="software_series_name"
+            placeholder="{{ community_ui['metadata']['title'] }} Software and Replication Materials"
+            value="{{ form_data.software_series_name }}"
+          />
+        </div>
+      </div>
+
+      <div class="field {% if errors.get('dataset_series_type') %}error{% endif %}">
+        <label for="repec-dataset-type">{{ _("Dataset mapping") }}</label>
+        <select id="repec-dataset-type" name="dataset_series_type" class="ui dropdown">
+          <option value="" {% if not form_data.dataset_series_type %}selected{% endif %}>
+            {{ _("Exclude datasets") }}
+          </option>
+          {% for series_type in supported_series_types %}
+            <option
+              value="{{ series_type }}"
+              {% if form_data.dataset_series_type == series_type %}selected{% endif %}
+            >
+              {{ series_type }}
+            </option>
+          {% endfor %}
+        </select>
+        <small class="text-muted">
+          {{ _("Choose which ReDIF series type includes Zenodo dataset records (e.g. replication data).") }}
+        </small>
+      </div>
+
+      <button type="submit" class="ui primary button">
+        <i class="save icon" aria-hidden="true"></i>
+        {{ _("Save") }}
+      </button>
+    </form>
+  </div>
+{%- endblock settings_body %}

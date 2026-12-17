@@ -208,6 +208,9 @@ def test_strip_html_and_format_field_wrapping():
     assert strip_html("<p>Hello<br/>world</p><div>Next &amp; last</div>") == (
         "Hello world Next & last"
     )
+    assert strip_html(
+        "<p>When n&lt;m, use &lt;model&gt; &amp; verify p &lt; 0.05.</p>"
+    ) == ("When n<m, use <model> & verify p < 0.05.")
     long_url = (
         "https://zenodo.org/records/17633738/files/"
         "A%20Very%20Long%20Economics%20Working%20Paper%20Filename%20(2025).pdf?download=1"

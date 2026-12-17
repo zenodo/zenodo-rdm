@@ -40,7 +40,13 @@ by the RePEc team (``repec@repec.org``).  Example::
 """
 
 REPEC_URL_PREFIX = "/RePEc"
-"""Public URL prefix under which RePEc archives are exposed."""
+"""Public URL prefix under which admin-configured RePEc archives are exposed."""
+
+REPEC_COMMUNITY_OPT_IN_ENABLED = True
+"""Allow community managers to opt in to RePEc via Community Settings."""
+
+REPEC_REQUIRE_VERIFIED_COMMUNITY = True
+"""Require a community to be verified before exporting its RePEc archive."""
 
 REPEC_MAX_TEMPLATES_PER_FILE = 200
 """Maximum number of ReDIF record templates per generated ``.redif`` file."""
@@ -53,6 +59,9 @@ REPEC_CACHE_MAX_AGE = 3600
 
 REPEC_NUMBER_VERSIONS_TO_KEEP = 2
 """Number of object versions retained per key in the RePEc storage bucket."""
+
+REPEC_EXPORT_LOCK_TIMEOUT = 1800
+"""Timeout in seconds for the per-archive cross-process export lock."""
 
 REPEC_SUPPORTED_SERIES_TYPES = (
     "ReDIF-Paper",

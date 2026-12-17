@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import html
 import mimetypes
 import re
 import textwrap
@@ -115,7 +114,7 @@ def strip_html(text):
     if not text:
         return ""
     parser = _HTMLTextExtractor()
-    parser.feed(html.unescape(str(text)))
+    parser.feed(str(text))
     parser.close()
     return clean_value("".join(parser._chunks))
 
