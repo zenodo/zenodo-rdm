@@ -116,15 +116,28 @@ def _archive_export_lock(storage_prefix):
     try:
         yield _assert_cache_lock
     finally:
-        if current_cache.get(raw_key) == token:
-            current_cache.delete(raw_key)
+        try:
+            if current_cache.get(raw_key) == token:
+                current_cache.delete(raw_key)
+        except Exception:
+            current_app.logger.warning(
+                "Could not release RePEc export lock for '%s'", storage_prefix
+            )
+
+
+def _get_positive_int_config(key):
+    """Return a positive integer Flask config setting or raise ValueError."""
+    value = current_app.config[key]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{key} must be a positive integer (got {value!r}).")
+    return value
 
 
 def validate_archive_config(
     archive_code, archive_cfg, dataset_series_type_override=None
 ):
     """Validate a RePEc archive configuration entry."""
-    if not isinstance(archive_code, str) or not ARCHIVE_CODE_RE.match(archive_code):
+    if not isinstance(archive_code, str) or not ARCHIVE_CODE_RE.fullmatch(archive_code):
         raise ValueError(
             f"Invalid RePEc archive code '{archive_code}': "
             "expected exactly 3 lowercase alphanumeric characters."
@@ -144,7 +157,9 @@ def validate_archive_config(
 
     claimed = {}
     for series_code, series_cfg in series_map.items():
-        if not isinstance(series_code, str) or not SERIES_CODE_RE.match(series_code):
+        if not isinstance(series_code, str) or not SERIES_CODE_RE.fullmatch(
+            series_code
+        ):
             raise ValueError(
                 f"Invalid RePEc series code '{series_code}' in archive "
                 f"'{archive_code}': expected 6 lowercase alphanumeric characters."
@@ -357,7 +372,7 @@ def _delete_removed_file_instances(file_ids):
 
 def _prune_old_versions(bucket, key, commit=True, removed_file_ids=None):
     """Remove older ObjectVersions beyond ``REPEC_NUMBER_VERSIONS_TO_KEEP``."""
-    keep = current_app.config["REPEC_NUMBER_VERSIONS_TO_KEEP"]
+    keep = _get_positive_int_config("REPEC_NUMBER_VERSIONS_TO_KEEP")
     versions = ObjectVersion.get_versions(bucket=bucket, key=key, desc=True).all()
     stale = versions[keep:]
     if not stale:
@@ -763,11 +778,24 @@ def _sort_key_concept_id(concept_id):
     )
 
 
+def _record_resource_type(record):
+    """Return the Zenodo ``resource_type.id`` for a record dict, or None."""
+    return ((record.get("metadata") or {}).get("resource_type") or {}).get("id")
+
+
 def _chunk_series_templates(series_code, items_by_year, max_per_file):
     """Group ``(concept_id, template)`` entries into deterministic ``.redif`` files.
 
     Returns a dict mapping filename (e.g. ``wpaper_2026.redif``) to UTF-8 text.
     """
+    if (
+        isinstance(max_per_file, bool)
+        or not isinstance(max_per_file, int)
+        or max_per_file < 1
+    ):
+        raise ValueError(
+            f"REPEC_MAX_TEMPLATES_PER_FILE must be a positive integer (got {max_per_file!r})."
+        )
     files = {}
     for year in sorted(items_by_year):
         ordered = sorted(
@@ -865,7 +893,8 @@ def export_archive(
         else f"{site_ui_url}{url_prefix}/{archive_code}/"
     )
     storage_prefix = (key_prefix or archive_code).strip("/")
-    max_per_file = current_app.config["REPEC_MAX_TEMPLATES_PER_FILE"]
+    _get_positive_int_config("REPEC_NUMBER_VERSIONS_TO_KEEP")
+    max_per_file = _get_positive_int_config("REPEC_MAX_TEMPLATES_PER_FILE")
     max_files = current_app.config["REPEC_MAX_FILES_PER_RECORD"]
 
     with _archive_export_lock(storage_prefix) as assert_lock:
@@ -874,14 +903,30 @@ def export_archive(
             existing_bucket, storage_prefix
         )
         prev_files_map = dict((prev_published or {}).get("files") or {})
+        prev_file_modified = dict((prev_published or {}).get("file_modified") or {})
 
         series_map = archive_cfg["series"]
+        prev_series_meta = prev_manifest.get("series_meta") or {}
+        for series_code, series_cfg in sorted(series_map.items()):
+            prev_meta = prev_series_meta.get(series_code)
+            if (
+                isinstance(prev_meta, dict)
+                and prev_meta.get("type")
+                and prev_meta["type"] != series_cfg["type"]
+            ):
+                raise ValueError(
+                    f"Series code '{series_code}' in archive '{archive_code}' was "
+                    f"previously published as '{prev_meta['type']}' and cannot be "
+                    f"reused for '{series_cfg['type']}'; choose a new series code "
+                    "so the prior series can retire with its original type."
+                )
+
         communities = {cfg["community"] for cfg in series_map.values()}
         scanned_communities = _scan_communities(communities)
 
         # Safety guard: refuse to silently mass-withdraw a previously populated series
-        # if a community scan returned zero live records unexpectedly while PostgreSQL
-        # still contains live public records for that community.
+        # if a community scan returned zero live records matching that series's
+        # resource types while PostgreSQL still contains matching live public records.
         allow_empty = bool(archive_cfg.get("allow_empty", False))
         for series_code, series_cfg in series_map.items():
             prev_series = prev_manifest.get("series", {}).get(series_code) or {}
@@ -889,12 +934,21 @@ def export_archive(
                 cid for cid, snap in prev_series.items() if not snap.get("withdrawn")
             ]
             if prev_live and not allow_empty and not series_cfg.get("allow_empty"):
+                series_rtypes = _series_resource_types(
+                    series_cfg,
+                    dataset_series_type_override=dataset_series_type_override,
+                )
                 community_records = scanned_communities[series_cfg["community"]]
                 live_count = sum(
-                    1 for rec in community_records.values() if not _is_deleted(rec)
+                    1
+                    for rec in community_records.values()
+                    if not _is_deleted(rec)
+                    and _record_resource_type(rec) in series_rtypes
                 )
                 if live_count == 0:
-                    if community_has_live_records(series_cfg["community"]):
+                    if community_has_live_records(
+                        series_cfg["community"], resource_types=series_rtypes
+                    ):
                         raise RuntimeError(
                             f"Community '{series_cfg['community']}' returned 0 live "
                             f"records for RePEc series '{archive_code}:{series_code}' "
@@ -902,8 +956,8 @@ def export_archive(
                             "aborting export to prevent accidental mass withdrawal."
                         )
                     current_app.logger.info(
-                        "Confirmed 0 live public records in DB for community '%s'; "
-                        "emitting withdrawn stubs for RePEc:%s:%s.",
+                        "Confirmed 0 live public records in DB for community '%s' "
+                        "(series RePEc:%s:%s); emitting withdrawn stubs.",
                         series_cfg["community"],
                         archive_code,
                         series_code,
@@ -916,7 +970,6 @@ def export_archive(
 
         series_templates = []
         published_series_codes = []
-        prev_series_meta = prev_manifest.get("series_meta") or {}
         new_manifest = {"version": 1, "series": {}, "series_meta": {}}
         serialization_failures = []
         total_active = 0
@@ -975,9 +1028,7 @@ def export_archive(
                     total_withdrawn += 1
                     continue
 
-                rtype = ((record.get("metadata") or {}).get("resource_type") or {}).get(
-                    "id"
-                )
+                rtype = _record_resource_type(record)
                 if rtype not in allowed_rtypes:
                     continue
 
@@ -1102,13 +1153,28 @@ def export_archive(
         # reading the previous .published.json snapshot until the single atomic
         # fenced commit flips both .manifest.json and .published.json together.
         staged_files_map = {}
+        file_modified_map = {}
         files_written = 0
+        publish_now = datetime.now(timezone.utc)
         for rel_path, content in sorted(generated_files.items()):
             assert_lock()
             blob_key = _stage_blob(bucket, storage_prefix, content.encode("utf-8"))
             staged_files_map[rel_path] = blob_key
-            if prev_files_map.get(rel_path) != blob_key:
-                files_written += 1
+            prev_ts_raw = prev_file_modified.get(rel_path)
+            if prev_files_map.get(rel_path) == blob_key and prev_ts_raw:
+                file_modified_map[rel_path] = prev_ts_raw
+            else:
+                prev_ts = _parse_utc_timestamp(prev_ts_raw)
+                ts = publish_now
+                if prev_ts is not None and ts <= prev_ts:
+                    ts = prev_ts + timedelta(seconds=1)
+                elif prev_ts is not None and int(ts.timestamp()) <= int(
+                    prev_ts.timestamp()
+                ):
+                    ts = prev_ts + timedelta(seconds=1)
+                file_modified_map[rel_path] = ts.isoformat()
+                if prev_files_map.get(rel_path) != blob_key:
+                    files_written += 1
 
         published_meta = {
             "version": 1,
@@ -1116,6 +1182,7 @@ def export_archive(
             "opt_in_generation": opt_in_generation or "",
             "series": sorted(published_series_codes),
             "files": staged_files_map,
+            "file_modified": file_modified_map,
             "active": total_active,
             "withdrawn": total_withdrawn,
         }
@@ -1206,6 +1273,7 @@ def export_repec(archive_code=None, community_slug=None):
         try:
             summary[code] = export_archive(code, archives[code])
         except Exception:
+            db.session.rollback()
             current_app.logger.exception("Failed to export RePEc archive '%s'", code)
             failed.append(f"archive:{code}")
 
@@ -1215,6 +1283,7 @@ def export_repec(archive_code=None, community_slug=None):
             try:
                 summary[f"community:{slug}"] = export_community_repec(info)
             except Exception:
+                db.session.rollback()
                 current_app.logger.exception(
                     "Failed to export RePEc archive for community '%s'", slug
                 )

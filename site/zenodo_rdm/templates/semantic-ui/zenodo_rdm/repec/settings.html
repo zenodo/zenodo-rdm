@@ -25,10 +25,19 @@
         <ul class="list">
           {% for field_name, field_errors in errors.items() %}
             {% for err in field_errors %}
-              <li><strong>{{ field_name }}</strong>: {{ err }}</li>
+              <li><strong>{{ field_labels.get(field_name, field_name) }}</strong>: {{ err }}</li>
             {% endfor %}
           {% endfor %}
         </ul>
+      </div>
+    {% endif %}
+
+    {% if not is_public %}
+      <div class="ui warning message">
+        <div class="header">{{ _("Community visibility must be public") }}</div>
+        <p>
+          {{ _("You can save your RePEc settings now, but public ReDIF metadata will not be exported or served while this community is restricted.") }}
+        </p>
       </div>
     {% endif %}
 
@@ -47,7 +56,11 @@
         <p>
           <code><a href="{{ archive_url }}">{{ archive_url }}</a></code>
         </p>
-        {% if export_status %}
+        {% if export_status_unavailable %}
+          <p>
+            {{ _("Export status is currently unavailable. Your RePEc settings are saved and unaffected.") }}
+          </p>
+        {% elif export_status %}
           <p>
             {{ _("Last export: %(active)d active, %(withdrawn)d withdrawn item(s).", active=export_status.active, withdrawn=export_status.withdrawn) }}
           </p>

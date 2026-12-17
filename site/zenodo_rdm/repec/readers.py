@@ -84,15 +84,17 @@ def iter_repec_communities(community_slug=None, require_verified=None):
             yield info
 
 
-def community_has_live_records(community_slug):
+def community_has_live_records(community_slug, resource_types=None):
     """Return True if PostgreSQL has any live latest public record in ``community_slug``.
 
     Matches the ``allversions=False`` latest-version scope of
     :func:`read_community_records` by joining :class:`RDMVersionsState` on
     ``latest_id``, so restricting or deleting a record's latest version while
     an older version remains public does not falsely trip the zero-live guard.
+    When ``resource_types`` is given, narrows the check to records whose
+    ``metadata.resource_type.id`` is in ``resource_types``.
     """
-    row = (
+    query = (
         db.session.query(RDMRecordMetadata.id)
         .join(
             RDMVersionsState,
@@ -111,9 +113,17 @@ def community_has_live_records(community_slug):
             RDMRecordMetadata.deletion_status == RecordDeletionStatusEnum.PUBLISHED,
             RDMRecordMetadata.json["access"]["record"].as_string() == "public",
         )
-        .first()
     )
-    return row is not None
+    if resource_types is not None:
+        rtypes = sorted(resource_types)
+        if not rtypes:
+            return False
+        query = query.filter(
+            RDMRecordMetadata.json["metadata"]["resource_type"]["id"]
+            .as_string()
+            .in_(rtypes)
+        )
+    return query.first() is not None
 
 
 def read_community_records(community_slug):

@@ -12,6 +12,7 @@ Settings UI tab at ``/communities/<slug>/settings/repec``.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 
 from flask import Blueprint, Response, abort, current_app, g, request
 from flask_wtf.csrf import generate_csrf, validate_csrf
@@ -171,18 +172,45 @@ def _render_directory_listing(title, entries, revalidate=False):
     return response
 
 
-def _serve_redif_object(ov, revalidate=False):
+def _parse_snapshot_timestamp(published, rel_path):
+    """Return the logical UTC publication timestamp for ``rel_path``, or None."""
+    file_modified = published.get("file_modified")
+    if not isinstance(file_modified, dict):
+        return None
+    raw = file_modified.get(rel_path)
+    if not isinstance(raw, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _serve_redif_object(ov, revalidate=False, last_modified=None):
     """Serve a resolved ``.redif`` ObjectVersion directly as UTF-8 plain text."""
     checksum = ov.file.checksum
     etag = checksum.split(":", 1)[1] if checksum and ":" in checksum else checksum
     size = ov.file.size
-    last_modified = ov.updated
 
-    # Satisfy HEAD and conditional GET requests from DB metadata without
-    # opening the underlying storage backend.
-    if request.method == "HEAD" or (
-        etag and request.if_none_match and etag in request.if_none_match
-    ):
+    # RFC 9110 §13.2.2: evaluate If-Match before If-None-Match.
+    if request.if_match and not (etag and request.if_match.contains(etag)):
+        response = Response(b"", status=412)
+        _apply_cache_headers(response, revalidate=revalidate)
+        return response
+
+    # Satisfy matching If-None-Match directly with 304 (including when If-Match
+    # also matched on GET) without opening the underlying storage backend.
+    if etag and request.if_none_match and request.if_none_match.contains_weak(etag):
+        response = Response(b"", status=304)
+        response.set_etag(etag)
+        if last_modified:
+            response.last_modified = last_modified
+        _apply_cache_headers(response, revalidate=revalidate)
+        return response
+
+    # Satisfy HEAD from DB metadata without opening storage.
+    if request.method == "HEAD":
         response = Response(b"", mimetype="text/plain; charset=utf-8")
         if etag:
             response.set_etag(etag)
@@ -241,7 +269,7 @@ def _serve_series_directory(series_code, published, title_path, revalidate=False
         for rel_path in published["files"]
         if rel_path.startswith(series_prefix)
         and "/" not in rel_path[len(series_prefix) :]
-        and REDIF_FILENAME_RE.match(rel_path[len(series_prefix) :])
+        and REDIF_FILENAME_RE.fullmatch(rel_path[len(series_prefix) :])
     )
     return _render_directory_listing(
         _("Index of %(path)s", path=title_path),
@@ -258,7 +286,8 @@ def _serve_published_file(rel_path, published, revalidate=False, reload_snapshot
     after a concurrent blob sweep, reloads the eligible snapshot once and
     retries before returning 404.
     """
-    blob_key = published["files"].get(rel_path)
+    active_snapshot = published
+    blob_key = active_snapshot["files"].get(rel_path)
     if not blob_key:
         abort(404)
     bucket = _get_bucket()
@@ -271,7 +300,8 @@ def _serve_published_file(rel_path, published, revalidate=False, reload_snapshot
         fresh_published = reload_snapshot()
         if not fresh_published:
             abort(404)
-        blob_key = fresh_published["files"].get(rel_path)
+        active_snapshot = fresh_published
+        blob_key = active_snapshot["files"].get(rel_path)
         if not blob_key:
             abort(404)
         bucket = _get_bucket()
@@ -280,7 +310,8 @@ def _serve_published_file(rel_path, published, revalidate=False, reload_snapshot
         ov = ObjectVersion.get(bucket, blob_key)
     if ov is None:
         abort(404)
-    return _serve_redif_object(ov, revalidate=revalidate)
+    last_modified = _parse_snapshot_timestamp(active_snapshot, rel_path)
+    return _serve_redif_object(ov, revalidate=revalidate, last_modified=last_modified)
 
 
 #
@@ -318,7 +349,7 @@ def list_archive(archive_code):
 def get_archive_file(archive_code, filename):
     """Serve an archive-level ``.redif`` file (``xxxarch.redif`` / ``xxxseri.redif``)."""
     published = _get_published_admin_archive(archive_code)
-    if not REDIF_FILENAME_RE.match(filename):
+    if not REDIF_FILENAME_RE.fullmatch(filename):
         abort(404)
     allowed = {f"{archive_code}arch.redif", f"{archive_code}seri.redif"}
     if filename not in allowed:
@@ -344,7 +375,7 @@ def get_series_file(archive_code, series_code, filename):
     published = _get_published_admin_archive(archive_code)
     if series_code not in published["series"]:
         abort(404)
-    if not REDIF_FILENAME_RE.match(filename):
+    if not REDIF_FILENAME_RE.fullmatch(filename):
         abort(404)
     return _serve_published_file(
         f"{series_code}/{filename}",
@@ -382,7 +413,7 @@ def list_community_archive(community_slug, archive_code):
 def get_community_archive_file(community_slug, archive_code, filename):
     """Serve a community archive's ``xxxarch.redif`` or ``xxxseri.redif``."""
     code, published = _get_published_community_archive(community_slug, archive_code)
-    if not REDIF_FILENAME_RE.match(filename):
+    if not REDIF_FILENAME_RE.fullmatch(filename):
         abort(404)
     allowed = {f"{code}arch.redif", f"{code}seri.redif"}
     if filename not in allowed:
@@ -414,7 +445,7 @@ def get_community_series_file(community_slug, archive_code, series_code, filenam
     _code, published = _get_published_community_archive(community_slug, archive_code)
     if series_code not in published["series"]:
         abort(404)
-    if not REDIF_FILENAME_RE.match(filename):
+    if not REDIF_FILENAME_RE.fullmatch(filename):
         abort(404)
     return _serve_published_file(
         f"{series_code}/{filename}",
@@ -481,7 +512,6 @@ def community_settings(pid_value, community, community_ui):
     default_homepage = f"{site_ui_url}/communities/{slug}"
     supported_series_types = tuple(current_app.config["REPEC_SUPPORTED_SERIES_TYPES"])
     require_verified = bool(current_app.config["REPEC_REQUIRE_VERIFIED_COMMUNITY"])
-    is_verified = bool(getattr(community._record, "is_verified", False))
 
     existing = (community.to_dict().get("custom_fields") or {}).get(
         REPEC_SETTINGS_FIELD
@@ -542,18 +572,53 @@ def community_settings(pid_value, community, community_ui):
             form_data = _default_form_data(persisted)
             saved = True
 
+    community_dict = community.to_dict()
+    is_public = (community_dict.get("access") or {}).get("visibility") == "public"
+    is_verified = bool(getattr(community._record, "is_verified", False))
+    is_publicly_eligible = is_public and (is_verified or not require_verified)
+
     archive_url = None
     export_status = None
-    if persisted.get("enabled") and persisted.get("archive_code"):
+    export_status_unavailable = False
+    if (
+        persisted.get("enabled")
+        and persisted.get("archive_code")
+        and is_publicly_eligible
+    ):
         archive_url = (
             f"{site_ui_url}/communities/{slug}{url_prefix}/"
             f"{persisted['archive_code']}/"
         )
-        export_status = get_community_export_status(
-            slug,
-            persisted["archive_code"],
-            opt_in_generation=persisted.get("opt_in_generation") or "",
-        )
+        try:
+            export_status = get_community_export_status(
+                slug,
+                persisted["archive_code"],
+                opt_in_generation=persisted.get("opt_in_generation") or "",
+            )
+        except Exception:
+            db.session.rollback()
+            current_app.logger.warning(
+                "Could not load RePEc export status for community '%s'",
+                slug,
+                exc_info=True,
+            )
+            export_status_unavailable = True
+
+    field_labels = {
+        "enabled": _("Enable RePEc metadata export"),
+        "archive_code": _("RePEc archive code"),
+        "maintainer_name": _("Maintainer name"),
+        "maintainer_email": _("Maintainer email"),
+        "provider_name": _("Provider name"),
+        "provider_homepage": _("Provider homepage"),
+        "provider_institution": _("Provider institution (EDIRC handle, optional)"),
+        "paper_series_code": _("Paper series code (ReDIF-Paper)"),
+        "paper_series_name": _("Paper series name"),
+        "software_series_code": _("Software series code (ReDIF-Software)"),
+        "software_series_name": _("Software series name"),
+        "dataset_series_type": _("Dataset mapping"),
+        "_schema": _("RePEc settings"),
+    }
 
     csrf_field = current_app.config.get("WTF_CSRF_FIELD_NAME", "csrf_token")
     g.pop(csrf_field, None)
@@ -567,14 +632,17 @@ def community_settings(pid_value, community, community_ui):
         active_menu_tab="settings",
         form_data=form_data,
         errors=errors,
+        field_labels=field_labels,
         saved=saved,
         csrf_token=generate_csrf(),
         default_homepage=default_homepage,
         supported_series_types=supported_series_types,
         require_verified=require_verified,
         is_verified=is_verified,
+        is_public=is_public,
         archive_url=archive_url,
         export_status=export_status,
+        export_status_unavailable=export_status_unavailable,
     )
     return rendered, status_code
 

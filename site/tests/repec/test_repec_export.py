@@ -134,7 +134,7 @@ def _publish_with_file(
     return item
 
 
-def test_validate_archive_config_rejects_invalid_entries(running_app):
+def test_validate_archive_config_rejects_invalid_entries(running_app, app, monkeypatch):
     """Archive and series config validation enforces RePEc syntax and uniqueness."""
     valid = _archive_config("blr")["znd"]
     validate_archive_config("znd", valid)
@@ -142,9 +142,17 @@ def test_validate_archive_config_rejects_invalid_entries(running_app):
     with pytest.raises(ValueError, match="archive code"):
         validate_archive_config("too_long", valid)
 
+    # Trailing newline must be rejected (fullmatch, not $ before trailing \n).
+    with pytest.raises(ValueError, match="archive code"):
+        validate_archive_config("znd\n", valid)
+
     bad_series = dict(valid, series={"short": valid["series"]["wpaper"]})
     with pytest.raises(ValueError, match="series code"):
         validate_archive_config("znd", bad_series)
+
+    bad_series_nl = dict(valid, series={"wpaper\n": valid["series"]["wpaper"]})
+    with pytest.raises(ValueError, match="series code"):
+        validate_archive_config("znd", bad_series_nl)
 
     bad_type = dict(
         valid,
@@ -165,13 +173,28 @@ def test_validate_archive_config_rejects_invalid_entries(running_app):
     with pytest.raises(ValueError, match="claimed by both series"):
         validate_archive_config("znd", overlapping)
 
+    # Nonpositive retention or template chunk limits fail before writing/rendering.
+    monkeypatch.setitem(app.config, "REPEC_ARCHIVES", _archive_config("blr"))
+    for bad_keep in (0, -1, False):
+        monkeypatch.setitem(app.config, "REPEC_NUMBER_VERSIONS_TO_KEEP", bad_keep)
+        with pytest.raises(ValueError, match="REPEC_NUMBER_VERSIONS_TO_KEEP"):
+            export_repec("znd")
+    monkeypatch.setitem(app.config, "REPEC_NUMBER_VERSIONS_TO_KEEP", 2)
+    for bad_max in (0, -1, False):
+        monkeypatch.setitem(app.config, "REPEC_MAX_TEMPLATES_PER_FILE", bad_max)
+        with pytest.raises(ValueError, match="REPEC_MAX_TEMPLATES_PER_FILE"):
+            export_repec("znd")
+    monkeypatch.setitem(app.config, "REPEC_MAX_TEMPLATES_PER_FILE", 500)
+
 
 def test_repec_export_and_crawler_walk(
     running_app,
+    app,
     client,
     community,
     minimal_record,
     set_app_config_fn_scoped,
+    mocker,
 ):
     """End-to-end export populates ReDIF tree and serves RePEc-crawlable HTTP views."""
     bucket_id = uuid4()
@@ -338,6 +361,68 @@ def test_repec_export_and_crawler_walk(
         "/RePEc/znd/wpaper/wpaper_2025.redif", headers={"If-None-Match": etag}
     )
     assert res_304.status_code == 304
+    assert res_304.data == b""
+
+    # RFC 9110 §13.2.2: matching If-Match + matching If-None-Match on GET returns 304
+    # with an empty body (never a bodyless 200), while non-matching If-Match returns 412.
+    res_both_match = client.get(
+        "/RePEc/znd/wpaper/wpaper_2025.redif",
+        headers={"If-Match": etag, "If-None-Match": etag},
+    )
+    assert res_both_match.status_code == 304
+    assert res_both_match.data == b""
+
+    res_412 = client.get(
+        "/RePEc/znd/wpaper/wpaper_2025.redif",
+        headers={"If-Match": '"does-not-match"', "If-None-Match": etag},
+    )
+    assert res_412.status_code == 412
+
+    # Logical Last-Modified advances monotonically when content reverts (Alice -> Bob -> Alice)
+    # even when the earlier content-addressed blob is reused before cleanup.
+    cfg_bob = _archive_config(community.data["slug"])
+    cfg_bob["znd"]["maintainer_name"] = "Bob Maintainer"
+    app.config["REPEC_ARCHIVES"] = cfg_bob
+    export_repec("znd")
+    res_bob = client.get("/RePEc/znd/zndarch.redif")
+    assert res_bob.status_code == 200
+    assert b"Bob Maintainer" in res_bob.data
+    bob_last_mod = res_bob.headers["Last-Modified"]
+
+    app.config["REPEC_ARCHIVES"] = _archive_config(community.data["slug"])
+    export_repec("znd")
+    res_reverted = client.get(
+        "/RePEc/znd/zndarch.redif",
+        headers={"If-Modified-Since": bob_last_mod},
+    )
+    assert res_reverted.status_code == 200
+    assert b"Economics Maintainer" in res_reverted.data
+
+    # Per-series zero-live guard catches a partial index loss (e.g., papers missing
+    # while software records are still returned for the same community).
+    sw_dict = software.to_dict()
+    mocker.patch(
+        "zenodo_rdm.repec.api.read_community_records",
+        return_value=iter([sw_dict]),
+    )
+    with pytest.raises(RuntimeError, match="accidental mass withdrawal"):
+        export_repec("znd")
+    mocker.stopall()
+
+    # Reject reusing an already-published series code with a different ReDIF type.
+    reused_type_cfg = _archive_config(community.data["slug"])
+    reused_type_cfg["znd"]["series"] = {
+        "wpaper": {
+            "community": community.data["slug"],
+            "name": "Reused As Software",
+            "description": "",
+            "type": "ReDIF-Software",
+        }
+    }
+    app.config["REPEC_ARCHIVES"] = reused_type_cfg
+    with pytest.raises(ValueError, match="cannot be reused for 'ReDIF-Software'"):
+        export_repec("znd")
+    app.config["REPEC_ARCHIVES"] = _archive_config(community.data["slug"])
 
     # Security checks: internal metadata, unknown archives/series, and bad names 404.
     assert client.get("/RePEc/znd/.manifest.json").status_code == 404
@@ -525,27 +610,67 @@ def test_repec_versioning_withdrawal_chunking_and_safety_guard(
         export_repec("znd")
     mocker.stopall()
 
-    # Batch export continues running independent archives after one fails, then raises.
+    # Fallback cache lock suppresses cleanup errors so completed exports aren't
+    # misreported as failed and inner exceptions aren't masked.
+    class _FailingReleaseCache:
+        def __init__(self):
+            self.store = {}
+
+        def add(self, key, val, timeout=None):
+            if key in self.store:
+                return False
+            self.store[key] = val
+            return True
+
+        def get(self, key):
+            return self.store.get(key)
+
+        def delete(self, key):
+            raise RuntimeError("cache disconnect on delete")
+
+    mocker.patch("zenodo_rdm.repec.api.current_cache", _FailingReleaseCache())
+    with _archive_export_lock("fallback-cleanup") as assert_fb_lock:
+        assert_fb_lock()
+    with pytest.raises(ValueError, match="original body error"):
+        with _archive_export_lock("fallback-cleanup-inner"):
+            raise ValueError("original body error")
+    mocker.stopall()
+
+    # Batch export rolls back an aborted DB transaction from a failed archive,
+    # continues to run the healthy archive to completion, and then raises.
+    bucket = Bucket.get(bucket_id)
+    prev_znd_rev = load_published_metadata(bucket, "znd")["revision"]
     bad_and_good = {
         "aaa": dict(
-            _archive_config("nonexistent-community-slug")["znd"],
+            _archive_config(community.data["slug"])["znd"],
         ),
         "znd": _archive_config(community.data["slug"])["znd"],
     }
     monkeypatch.setitem(app.config, "REPEC_ARCHIVES", bad_and_good)
-    export_spy = mocker.spy(
-        __import__("zenodo_rdm.repec.api", fromlist=["export_archive"]),
-        "export_archive",
+    orig_export_archive = repec_api.export_archive
+    called_codes = []
+
+    def _fail_aaa_with_aborted_tx(code, cfg, *args, **kwargs):
+        called_codes.append(code)
+        if code == "aaa":
+            # Force PostgreSQL into an aborted transaction state without rollback.
+            db.session.execute(__import__("sqlalchemy").text("SELECT 1 / 0"))
+        return orig_export_archive(code, cfg, *args, **kwargs)
+
+    mocker.patch(
+        "zenodo_rdm.repec.api.export_archive",
+        side_effect=_fail_aaa_with_aborted_tx,
     )
     with pytest.raises(RuntimeError, match="archive:aaa"):
         export_repec()
-    called_codes = [call.args[0] for call in export_spy.call_args_list]
+    mocker.stopall()
     assert called_codes == ["aaa", "znd"]
 
-    # Bucket still serves the previous valid export untouched.
+    # Healthy archive 'znd' actually completed and advanced its snapshot revision.
     bucket = Bucket.get(bucket_id)
     published = load_published_metadata(bucket, "znd")
     assert published is not None
+    assert published["revision"] == prev_znd_rev + 1
     assert "zndarch.redif" in published["files"]
     assert client.get("/RePEc/znd/zndarch.redif").status_code == 200
 

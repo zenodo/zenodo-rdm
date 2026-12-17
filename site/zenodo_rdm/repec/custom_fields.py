@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 from flask import current_app
 from invenio_i18n import lazy_gettext as _
@@ -91,21 +92,21 @@ class RePEcSettingsSchema(Schema):
         # communities: RePEc (repec@repec.org) is the authoritative code registry
         # and crawls only the registered /communities/<slug>/RePEc/<code>/ URL, so
         # per-community isolation prevents archive-code squatting across communities.
-        if archive_code and not ARCHIVE_CODE_RE.match(archive_code):
+        if archive_code and not ARCHIVE_CODE_RE.fullmatch(archive_code):
             errors["archive_code"] = [
                 _(
                     "Archive code must be exactly 3 lowercase letters or digits "
                     "(e.g. 'idd', 'znd')."
                 )
             ]
-        if paper_code and not SERIES_CODE_RE.match(paper_code):
+        if paper_code and not SERIES_CODE_RE.fullmatch(paper_code):
             errors["paper_series_code"] = [
                 _(
                     "Paper series code must be exactly 6 lowercase letters or digits "
                     "(e.g. 'wpaper')."
                 )
             ]
-        if software_code and not SERIES_CODE_RE.match(software_code):
+        if software_code and not SERIES_CODE_RE.fullmatch(software_code):
             errors["software_series_code"] = [
                 _(
                     "Software series code must be exactly 6 lowercase letters or "
@@ -116,13 +117,23 @@ class RePEcSettingsSchema(Schema):
             errors["software_series_code"] = [
                 _("Paper and software series codes must be different.")
             ]
-        if email and not EMAIL_RE.match(email):
+        if email and not EMAIL_RE.fullmatch(email):
             errors["maintainer_email"] = [_("Please enter a valid email address.")]
-        if homepage and not homepage.startswith(("http://", "https://")):
-            errors["provider_homepage"] = [
-                _("Provider homepage must start with http:// or https://.")
-            ]
-        if institution and not EDIRC_HANDLE_RE.match(institution):
+        if homepage:
+            try:
+                parsed_homepage = urlparse(homepage)
+                valid_homepage = parsed_homepage.scheme in ("http", "https") and bool(
+                    parsed_homepage.hostname
+                )
+            except ValueError:
+                valid_homepage = False
+            if not valid_homepage:
+                errors["provider_homepage"] = [
+                    _(
+                        "Provider homepage must be a valid HTTP or HTTPS URL with a hostname."
+                    )
+                ]
+        if institution and not EDIRC_HANDLE_RE.fullmatch(institution):
             errors["provider_institution"] = [
                 _(
                     "Provider institution must be a valid RePEc EDIRC handle "

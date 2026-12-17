@@ -178,6 +178,19 @@ def test_repec_settings_schema_validation():
     assert "provider_homepage" in exc.value.messages
     assert "provider_institution" in exc.value.messages
 
+    # Bare scheme without hostname is also rejected for provider_homepage.
+    with pytest.raises(ValidationError) as exc_host:
+        RePEcSettingsSchema().load(
+            {
+                "enabled": True,
+                "archive_code": "znd",
+                "maintainer_email": "econ@example.org",
+                "paper_series_code": "wpaper",
+                "provider_homepage": "https://",
+            }
+        )
+    assert "provider_homepage" in exc_host.value.messages
+
 
 def test_community_repec_settings_ui_permissions_and_validation(
     running_app,
@@ -242,6 +255,8 @@ def test_community_repec_settings_ui_permissions_and_validation(
     assert res_bad.status_code == 400
     bad_html = res_bad.get_data(as_text=True)
     assert "Archive code must be exactly 3 lowercase letters or digits" in bad_html
+    assert "<strong>RePEc archive code</strong>" in bad_html
+    assert "<strong>archive_code</strong>" not in bad_html
     assert "RePEc archive URL" not in bad_html
 
     # Submitting the same valid payload WITH CSRF token succeeds.
@@ -317,6 +332,7 @@ def test_community_repec_self_service_end_to_end_and_isolation(
     minimal_record,
     monkeypatch,
     cli_runner,
+    mocker,
 ):
     """Self-service opt-in UI, verification gate, per-community crawl, and isolation."""
     slug1 = community.data["slug"]
@@ -386,7 +402,9 @@ def test_community_repec_self_service_end_to_end_and_isolation(
     assert res_save.status_code == 200, res_save.get_data(as_text=True)
     save_html = res_save.get_data(as_text=True)
     assert "RePEc settings saved" in save_html
-    assert f"https://zenodo.org/communities/{slug1}/RePEc/znd/" in save_html
+    # Unverified community hides live archive URL until verification passes.
+    assert "Community verification required" in save_html
+    assert "RePEc archive URL" not in save_html
 
     # Existing community metadata stayed intact.
     refreshed = current_communities.service.read(
@@ -502,12 +520,59 @@ def test_community_repec_self_service_end_to_end_and_isolation(
     assert cli_res.exit_code == 0, cli_res.output
     assert f"Exported RePEc:community:{slug1}: 2 active, 0 withdrawn" in cli_res.output
 
-    # Settings UI now displays live export status.
+    # Settings UI now displays live archive URL and export status for verified public community.
     res_status = owner_client.get(url1)
     assert res_status.status_code == 200
-    assert "Last export: 2 active, 0 withdrawn item(s)." in res_status.get_data(
-        as_text=True
+    status_html = res_status.get_data(as_text=True)
+    assert f"https://zenodo.org/communities/{slug1}/RePEc/znd/" in status_html
+    assert "Last export: 2 active, 0 withdrawn item(s)." in status_html
+
+    # Export-status storage failure keeps settings GET and POST usable (no HTTP 500).
+    mocker.patch(
+        "zenodo_rdm.repec.views.get_community_export_status",
+        side_effect=FileNotFoundError("simulated status read outage"),
     )
+    res_status_err = owner_client.get(url1)
+    assert res_status_err.status_code == 200
+    err_get_html = res_status_err.get_data(as_text=True)
+    assert "Export status is currently unavailable" in err_get_html
+    csrf_err_post = _CSRF_RE.search(err_get_html).group(1)
+    res_post_err = owner_client.post(
+        url1,
+        data={
+            "csrf_token": csrf_err_post,
+            "enabled": "1",
+            "archive_code": "znd",
+            "maintainer_email": "econ-maint@example.org",
+            "paper_series_code": "wpaper",
+            "software_series_code": "esoftw",
+            "dataset_series_type": "ReDIF-Software",
+        },
+    )
+    assert res_post_err.status_code == 200
+    err_post_html = res_post_err.get_data(as_text=True)
+    assert "RePEc settings saved" in err_post_html
+    assert "Export status is currently unavailable" in err_post_html
+    mocker.stopall()
+
+    # Restricted community keeps settings editable but hides live archive URL/status.
+    comm_data = current_communities.service.read(
+        system_identity, community.id
+    ).to_dict()
+    comm_data["access"]["visibility"] = "restricted"
+    current_communities.service.update(system_identity, community.id, comm_data)
+    res_priv = owner_client.get(url1)
+    assert res_priv.status_code == 200
+    priv_html = res_priv.get_data(as_text=True)
+    assert "Community visibility must be public" in priv_html
+    assert "RePEc archive URL" not in priv_html
+    assert "Last export:" not in priv_html
+    comm_data["access"]["visibility"] = "public"
+    current_communities.service.update(system_identity, community.id, comm_data)
+
+    # Refresh page with public visibility restored before testing series rename.
+    res_status = owner_client.get(url1)
+    assert res_status.status_code == 200
 
     # Renaming a series before the next export keeps serving the published series list
     # so crawlers stay consistent with zndseri.redif until re-exported.
