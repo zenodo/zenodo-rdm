@@ -16,7 +16,8 @@ from uuid import uuid4
 from flask import current_app
 from invenio_cache import current_cache
 from invenio_db import db
-from invenio_files_rest.models import Bucket, Location, ObjectVersion
+from invenio_files_rest.models import Bucket, FileInstance, Location, ObjectVersion
+from invenio_files_rest.tasks import remove_file_data
 from sqlalchemy import null, text
 from sqlalchemy.exc import IntegrityError
 
@@ -297,15 +298,48 @@ def get_community_export_status(community_slug, archive_code, opt_in_generation=
     }
 
 
-def _prune_old_versions(bucket, key, commit=True):
+def _delete_removed_file_instances(file_ids):
+    """Delete unreferenced FileInstance rows and bytes after commit.
+
+    Must only be called after ``db.session.commit()`` has succeeded so a
+    transaction rollback can never remove bytes referenced by a committed
+    revision. Uses ``remove_file_data(..., force=True)`` because
+    ``invenio-files-rest`` saves finalized FileInstances as non-writable; the
+    ``FileInstance`` foreign key prevents deleting any row still referenced by
+    an ``ObjectVersion``.
+    """
+    seen = set()
+    for file_id in file_ids:
+        if file_id is None or file_id in seen:
+            continue
+        seen.add(file_id)
+        try:
+            if FileInstance.get(file_id) is None:
+                continue
+            remove_file_data(str(file_id), silent=False, force=True)
+        except IntegrityError:
+            db.session.rollback()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.warning(
+                "Could not reclaim unreferenced RePEc FileInstance %s",
+                file_id,
+                exc_info=True,
+            )
+
+
+def _prune_old_versions(bucket, key, commit=True, removed_file_ids=None):
     """Remove older ObjectVersions beyond ``REPEC_NUMBER_VERSIONS_TO_KEEP``."""
     keep = current_app.config["REPEC_NUMBER_VERSIONS_TO_KEEP"]
     versions = ObjectVersion.get_versions(bucket=bucket, key=key, desc=True).all()
     stale = versions[keep:]
     if not stale:
         return
+    local_removed = []
     try:
         for old in stale:
+            if old.file_id is not None:
+                local_removed.append(old.file_id)
             old.remove()
         if commit:
             db.session.commit()
@@ -313,9 +347,20 @@ def _prune_old_versions(bucket, key, commit=True):
         if commit:
             db.session.rollback()
         raise
+    if commit:
+        _delete_removed_file_instances(local_removed)
+    elif removed_file_ids is not None:
+        removed_file_ids.extend(local_removed)
 
 
-def _write_object_in_tx(bucket, key, payload_bytes, mimetype, created_storages=None):
+def _write_object_in_tx(
+    bucket,
+    key,
+    payload_bytes,
+    mimetype,
+    created_storages=None,
+    removed_file_ids=None,
+):
     """Create a new ObjectVersion and prune excess versions inside the open tx.
 
     When ``created_storages`` is passed, registers the physical storage handle
@@ -327,7 +372,9 @@ def _write_object_in_tx(bucket, key, payload_bytes, mimetype, created_storages=N
     expected_checksum = f"md5:{hashlib.md5(payload_bytes).hexdigest()}"
     existing = ObjectVersion.get(bucket, key)
     if existing is not None and existing.file.checksum == expected_checksum:
-        _prune_old_versions(bucket, key, commit=False)
+        _prune_old_versions(
+            bucket, key, commit=False, removed_file_ids=removed_file_ids
+        )
         return False
 
     version = ObjectVersion.create(
@@ -340,7 +387,7 @@ def _write_object_in_tx(bucket, key, payload_bytes, mimetype, created_storages=N
         created_storages.append(version.file.storage())
     db.session.add(version)
     db.session.flush()
-    _prune_old_versions(bucket, key, commit=False)
+    _prune_old_versions(bucket, key, commit=False, removed_file_ids=removed_file_ids)
     return True
 
 
@@ -365,6 +412,7 @@ def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
     ObjectVersion was created, False if unchanged.
     """
     created_storages = []
+    removed_file_ids = []
     try:
         changed = _write_object_in_tx(
             bucket,
@@ -372,6 +420,7 @@ def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
             payload_bytes,
             mimetype,
             created_storages=created_storages,
+            removed_file_ids=removed_file_ids,
         )
     except Exception:
         db.session.rollback()
@@ -381,11 +430,21 @@ def _write_object_if_changed(bucket, key, payload_bytes, mimetype):
     try:
         db.session.commit()
     except Exception:
-        # Commit errors can be ambiguous (e.g., connection dropped after the
-        # server already committed). Retain physical files so committed rows
-        # are never left dangling; unreferenced blobs age out via the sweep.
+        # Commit errors can be ambiguous (e.g., connection dropped after
+        # PostgreSQL committed). Retain physical files rather than risking
+        # deletion of committed bytes; matching invenio-files-rest writers,
+        # storage-only orphans from an aborted COMMIT require storage-level
+        # reconciliation rather than DB-row sweeps.
         db.session.rollback()
+        if created_storages:
+            current_app.logger.warning(
+                "Retaining %d RePEc storage file(s) after ambiguous commit error for '%s'",
+                len(created_storages),
+                key,
+            )
         raise
+
+    _delete_removed_file_instances(removed_file_ids)
     return changed
 
 
@@ -453,11 +512,23 @@ def _parse_utc_timestamp(value):
 def _plan_blob_reclamation(
     bucket, storage_prefix, prev_blobs, new_blobs, prior_retired, now=None
 ):
-    """Compute updated ``retired_blobs`` timestamps and blobs eligible for removal.
+    """Compute updated ``retired_blobs`` state and blobs eligible for removal.
 
-    Previously published blobs are kept for a full ``REPEC_EXPORT_LOCK_TIMEOUT``
-    grace window starting when they are superseded (recorded in
-    ``retired_blobs``) rather than when they were originally created.
+    Previously published blobs retain a full ``REPEC_EXPORT_LOCK_TIMEOUT``
+    grace window measured strictly *after* the replacing snapshot becomes
+    visible:
+
+    1. In the transaction that supersedes blob A, ``retired_blobs[A]`` is
+       recorded as ``None`` (pending clock start) so commit latency cannot
+       consume any of the grace period while crawlers still read the old
+       snapshot.
+    2. In the first subsequent transaction that observes ``retired_blobs[A]``
+       as ``None`` (guaranteed to run after the superseding commit became
+       visible under ``pg_advisory_xact_lock``), the clock is stamped to
+       ``now``.
+    3. Once a later transaction observes ``retired_at < cutoff``, blob A is
+       selected for removal and dropped from ``retired_blobs``.
+
     Never-published abandoned blobs from crashed or fenced exports age out from
     their ``ObjectVersion.updated`` timestamp.
     """
@@ -472,22 +543,28 @@ def _plan_blob_reclamation(
     existing_keys = {ov.key for ov in all_prefix_heads}
 
     prior_retired = prior_retired if isinstance(prior_retired, dict) else {}
+    newly_retired = (prev_blobs - new_blobs) & existing_keys
     retired_blobs = {
         key: ts
         for key, ts in prior_retired.items()
         if key in existing_keys and key not in new_blobs
     }
     now_iso = now.isoformat()
-    for key in prev_blobs - new_blobs:
-        if key in existing_keys:
-            retired_blobs.setdefault(key, now_iso)
+    for key in newly_retired:
+        retired_blobs[key] = None
 
     keys_to_remove = []
     for ov in all_prefix_heads:
-        if ov.key in new_blobs:
+        if ov.key in new_blobs or ov.key in newly_retired:
             continue
         if ov.key in retired_blobs:
-            retired_at = _parse_utc_timestamp(retired_blobs[ov.key])
+            raw_ts = retired_blobs[ov.key]
+            if raw_ts is None:
+                # First transaction observing retirement after the superseding
+                # commit became visible: start the full grace clock now.
+                retired_blobs[ov.key] = now_iso
+                continue
+            retired_at = _parse_utc_timestamp(raw_ts)
             if retired_at is not None and retired_at < cutoff:
                 keys_to_remove.append(ov.key)
                 retired_blobs.pop(ov.key, None)
@@ -506,10 +583,14 @@ def _plan_blob_reclamation(
 
 
 def _remove_blob_keys_in_tx(bucket, blob_keys):
-    """Remove all ObjectVersions for ``blob_keys`` inside the open transaction."""
+    """Remove all ObjectVersions for ``blob_keys`` and return their file IDs."""
+    removed_file_ids = []
     for blob_key in blob_keys:
         for version in ObjectVersion.get_versions(bucket=bucket, key=blob_key).all():
+            if version.file_id is not None:
+                removed_file_ids.append(version.file_id)
             version.remove()
+    return removed_file_ids
 
 
 def _commit_snapshot_atomically(
@@ -526,9 +607,11 @@ def _commit_snapshot_atomically(
     committed manifest and published revisions both equal ``expected_revision``,
     updates both ``.manifest.json`` and ``.published.json`` in one transaction,
     cleans up newly written physical metadata files on pre-commit rollback, and
-    sweeps aged unreferenced blobs (on both changed and unchanged exports).
+    sweeps aged unreferenced blobs (reclaiming their ``FileInstance`` rows and
+    bytes after commit).
     """
     created_storages = []
+    removed_file_ids = []
     try:
         if db.engine.dialect.name == "postgresql":
             db.session.execute(
@@ -585,6 +668,7 @@ def _commit_snapshot_atomically(
             json.dumps(manifest_payload, sort_keys=True).encode("utf-8"),
             MANIFEST_MIMETYPE,
             created_storages=created_storages,
+            removed_file_ids=removed_file_ids,
         )
         _write_object_in_tx(
             bucket,
@@ -592,8 +676,9 @@ def _commit_snapshot_atomically(
             json.dumps(published_payload, sort_keys=True).encode("utf-8"),
             MANIFEST_MIMETYPE,
             created_storages=created_storages,
+            removed_file_ids=removed_file_ids,
         )
-        _remove_blob_keys_in_tx(bucket, blobs_to_remove)
+        removed_file_ids.extend(_remove_blob_keys_in_tx(bucket, blobs_to_remove))
     except Exception:
         db.session.rollback()
         _cleanup_uncommitted_storages(created_storages)
@@ -602,11 +687,19 @@ def _commit_snapshot_atomically(
     try:
         db.session.commit()
     except Exception:
-        # Commit errors can be ambiguous (e.g., connection dropped after the
-        # server already committed). Retain physical files so committed
-        # pointers are never left dangling.
+        # Commit errors can be ambiguous (e.g., connection dropped after
+        # PostgreSQL committed). Retain physical files rather than risking
+        # deletion of committed metadata pointers.
         db.session.rollback()
+        if created_storages:
+            current_app.logger.warning(
+                "Retaining %d RePEc metadata file(s) after ambiguous commit error for '%s'",
+                len(created_storages),
+                storage_prefix,
+            )
         raise
+
+    _delete_removed_file_instances(removed_file_ids)
     return new_revision
 
 

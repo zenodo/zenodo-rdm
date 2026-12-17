@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from invenio_access.permissions import system_identity
 from invenio_db import db
-from invenio_files_rest.models import Bucket, ObjectVersion
+from invenio_files_rest.models import Bucket, FileInstance, ObjectVersion
 from invenio_rdm_records.proxies import current_rdm_records_service as records_service
 from werkzeug.exceptions import NotFound
 
@@ -718,6 +718,10 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     # revision (while leaving .redif blobs untouched, files_written == 0), so
     # an older paused export from revision 2 cannot publish after it.
     abandoned_key = _stage_blob(Bucket.get(bucket_id), "znd", b"abandoned blob\n")
+    abandoned_ov = ObjectVersion.get(Bucket.get(bucket_id), abandoned_key)
+    abandoned_file_id = abandoned_ov.file_id
+    abandoned_uri = abandoned_ov.file.storage().fileurl
+    assert Path(abandoned_uri).exists()
     aged_ts = datetime.now(timezone.utc) - timedelta(
         seconds=app.config["REPEC_EXPORT_LOCK_TIMEOUT"] + 300
     )
@@ -730,6 +734,8 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     unchanged_summary = export_repec("znd")
     assert unchanged_summary["znd"]["files_written"] == 0
     assert ObjectVersion.get(Bucket.get(bucket_id), abandoned_key) is None
+    assert FileInstance.get(abandoned_file_id) is None
+    assert not Path(abandoned_uri).exists()
     assert load_published_metadata(Bucket.get(bucket_id), "znd")["revision"] == 3
     with pytest.raises(RuntimeError, match="already published revision 3"):
         _commit_snapshot_atomically(
@@ -748,7 +754,7 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     # 1. Blob write: _prune_old_versions raises after set_contents().
     blob_uris = []
 
-    def _capture_and_fail_blob_prune(bkt, k, commit=True):
+    def _capture_and_fail_blob_prune(bkt, k, commit=True, removed_file_ids=None):
         ov = ObjectVersion.get(bkt, k)
         if ov is not None:
             blob_uris.append(ov.file.storage().fileurl)
@@ -796,11 +802,11 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     # 3. Atomic commit: _prune_old_versions fails after .manifest.json write.
     man_fail_uris = []
 
-    def _fail_prune_on_manifest(bkt, k, commit=True):
+    def _fail_prune_on_manifest(bkt, k, commit=True, removed_file_ids=None):
         if k.endswith(".manifest.json"):
             man_fail_uris.append(ObjectVersion.get(bkt, k).file.storage().fileurl)
             raise RuntimeError("simulated manifest prune failure")
-        return orig_prune(bkt, k, commit=commit)
+        return orig_prune(bkt, k, commit=commit, removed_file_ids=removed_file_ids)
 
     mocker.patch(
         "zenodo_rdm.repec.api._prune_old_versions",
@@ -823,12 +829,12 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     #    .published.json writes — both newly written files are cleaned up.
     both_fail_uris = []
 
-    def _capture_then_fail_published_prune(bkt, k, commit=True):
+    def _capture_then_fail_published_prune(bkt, k, commit=True, removed_file_ids=None):
         if k.endswith(".manifest.json") or k.endswith(".published.json"):
             both_fail_uris.append(ObjectVersion.get(bkt, k).file.storage().fileurl)
         if k.endswith(".published.json"):
             raise RuntimeError("simulated published prune failure")
-        return orig_prune(bkt, k, commit=commit)
+        return orig_prune(bkt, k, commit=commit, removed_file_ids=removed_file_ids)
 
     mocker.patch(
         "zenodo_rdm.repec.api._prune_old_versions",
@@ -898,10 +904,14 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     assert curr_pub["revision"] == 4
     assert _load_manifest(Bucket.get(bucket_id), "znd")["revision"] == 4
 
-    # Superseded old blobs keep a full grace window from retirement time (even
-    # when their original ObjectVersion.updated is days old), and are swept once
-    # their retirement timestamp ages past REPEC_EXPORT_LOCK_TIMEOUT.
+    # Superseded old blobs start their grace period ONLY after the replacing
+    # commit becomes visible (retired_blobs[blob] is None on the replacing tx,
+    # stamped on the next tx, and swept + FileInstance bytes deleted on a later
+    # tx once the full grace period elapses).
     old_arch_blob = curr_pub["files"]["zndarch.redif"]
+    old_arch_ov = ObjectVersion.get(Bucket.get(bucket_id), old_arch_blob)
+    old_arch_file_id = old_arch_ov.file_id
+    old_arch_uri = old_arch_ov.file.storage().fileurl
     db.session.query(ObjectVersion).filter(
         ObjectVersion.bucket_id == bucket_id,
         ObjectVersion.key == old_arch_blob,
@@ -911,6 +921,10 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     replacement_arch_blob = _stage_blob(
         Bucket.get(bucket_id), "znd", b"Handle: RePEc:znd\nName: Temp Replacement\n"
     )
+    repl_ov = ObjectVersion.get(Bucket.get(bucket_id), replacement_arch_blob)
+    repl_file_id = repl_ov.file_id
+    repl_uri = repl_ov.file.storage().fileurl
+    assert Path(repl_uri).exists()
     curr_manifest = _load_manifest(Bucket.get(bucket_id), "znd")
     _commit_snapshot_atomically(
         bucket_id=bucket_id,
@@ -926,12 +940,15 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
             "files": {**curr_pub["files"], "zndarch.redif": replacement_arch_blob},
         },
     )
-    # Old blob is still present immediately after publication and recorded in retired_blobs.
+    # Rev 5: old blob stays addressable and its grace clock is pending (None)
+    # until a later transaction observes retirement after Rev 5 is visible.
     assert ObjectVersion.get(Bucket.get(bucket_id), old_arch_blob) is not None
     man_after_retire = _load_manifest(Bucket.get(bucket_id), "znd")
     assert old_arch_blob in man_after_retire["retired_blobs"]
+    assert man_after_retire["retired_blobs"][old_arch_blob] is None
+
     # Rev 6 restores the real arch blob (un-retiring old_arch_blob and retiring
-    # replacement_arch_blob); replacement_arch_blob stays present while within grace window.
+    # replacement_arch_blob with pending clock None).
     _commit_snapshot_atomically(
         bucket_id=bucket_id,
         storage_prefix="znd",
@@ -948,25 +965,65 @@ def test_repec_atomic_snapshot_fencing_and_latest_version_guard(
     man_rev6 = _load_manifest(Bucket.get(bucket_id), "znd")
     assert old_arch_blob not in man_rev6["retired_blobs"]
     assert replacement_arch_blob in man_rev6["retired_blobs"]
-    # Age replacement_arch_blob's retirement timestamp past the cutoff and run an
-    # unchanged export (rev 7) to verify it is swept cleanly.
-    man_rev6["retired_blobs"][replacement_arch_blob] = aged_ts.isoformat()
+    assert man_rev6["retired_blobs"][replacement_arch_blob] is None
+
+    # Rev 7 (unchanged export) is the first tx after Rev 6 became visible:
+    # it stamps the retirement clock and keeps replacement_arch_blob alive.
+    clock_summary = export_repec("znd")
+    assert clock_summary["znd"]["files_written"] == 0
+    assert ObjectVersion.get(Bucket.get(bucket_id), replacement_arch_blob) is not None
+    assert Path(repl_uri).exists()
+    man_rev7 = _load_manifest(Bucket.get(bucket_id), "znd")
+    assert isinstance(man_rev7["retired_blobs"][replacement_arch_blob], str)
+
+    # FK safeguard: _delete_removed_file_instances never deletes a FileInstance
+    # (or its bytes) still referenced by an active ObjectVersion.
+    repec_api._delete_removed_file_instances([old_arch_file_id])
+    assert FileInstance.get(old_arch_file_id) is not None
+    assert Path(old_arch_uri).exists()
+
+    # Age replacement_arch_blob's stamped clock past the cutoff. A commit
+    # failure must NOT delete its FileInstance bytes; once the sweep commits on
+    # Rev 8, ObjectVersion, FileInstance, and physical bytes are all reclaimed.
+    man_rev7["retired_blobs"][replacement_arch_blob] = aged_ts.isoformat()
     _write_object_if_changed(
         Bucket.get(bucket_id),
         "znd/.manifest.json",
-        json.dumps(man_rev6, sort_keys=True).encode("utf-8"),
+        json.dumps(man_rev7, sort_keys=True).encode("utf-8"),
         "application/json",
     )
+    mocker.patch.object(
+        db.session, "commit", side_effect=RuntimeError("simulated sweep commit failure")
+    )
+    with pytest.raises(RuntimeError, match="simulated sweep commit failure"):
+        _commit_snapshot_atomically(
+            bucket_id=bucket_id,
+            storage_prefix="znd",
+            expected_revision=7,
+            new_manifest={
+                "version": 1,
+                "series": curr_manifest["series"],
+                "series_meta": curr_manifest["series_meta"],
+            },
+            published_meta={k: v for k, v in curr_pub.items() if k != "revision"},
+        )
+    mocker.stopall()
+    assert ObjectVersion.get(Bucket.get(bucket_id), replacement_arch_blob) is not None
+    assert FileInstance.get(repl_file_id) is not None
+    assert Path(repl_uri).exists()
+
     sweep_summary = export_repec("znd")
     assert sweep_summary["znd"]["files_written"] == 0
     assert ObjectVersion.get(Bucket.get(bucket_id), old_arch_blob) is not None
     assert ObjectVersion.get(Bucket.get(bucket_id), replacement_arch_blob) is None
+    assert FileInstance.get(repl_file_id) is None
+    assert not Path(repl_uri).exists()
     assert (
         replacement_arch_blob
         not in _load_manifest(Bucket.get(bucket_id), "znd")["retired_blobs"]
     )
     curr_pub = load_published_metadata(Bucket.get(bucket_id), "znd")
-    assert curr_pub["revision"] == 7
+    assert curr_pub["revision"] == 8
 
     # Single ObjectVersion.get lookup per attempt (no second racy lookup inside
     # _serve_redif_object), retry once when that serving lookup misses, and 404
