@@ -12,7 +12,10 @@ class LegacyFileSchema(Schema):
     id = SanitizedUnicode(attribute="file_id")
     filename = SanitizedUnicode(attribute="key")
     filesize = fields.Number(attribute="size")
-    checksum = fields.Function(lambda v: v["checksum"].split(":", 1)[1])
+    # Files whose upload hasn't completed yet have no checksum
+    checksum = fields.Function(
+        lambda v: v["checksum"].split(":", 1)[1] if v.get("checksum") else None
+    )
     links = fields.Method("dump_links", dump_only=True)
 
     def dump_links(self, obj):

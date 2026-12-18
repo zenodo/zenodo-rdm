@@ -207,8 +207,8 @@ class ZenodoSchema(common.LegacySchema):
                         "id": f["id"],
                         "key": f["key"],
                         "size": f["size"],
-                        # skip the checksum algorithm prefix
-                        "checksum": f["checksum"],
+                        # Files whose upload hasn't completed yet have no checksum
+                        "checksum": f.get("checksum"),
                         "links": links,
                     }
                 )

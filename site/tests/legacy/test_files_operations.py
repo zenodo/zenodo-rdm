@@ -442,3 +442,32 @@ def test_prepare_leaves_nothing_on_storage(
     )
     assert res.status_code == 201, res.json
     assert on_storage == [False]
+
+
+def test_pending_file_serializes_without_checksum(
+    client, deposit_url, headers, uploader, test_app
+):
+    """A file initialized but never uploaded has a null checksum, not a 500."""
+    client = uploader.api_login(client)
+    res = client.post(deposit_url, json=DEPOSIT_DATA, headers=headers)
+    assert res.status_code == 201, res.json
+    deposit = res.json
+    draft_url = f"{test_app.config['SITE_API_URL']}/records/{deposit['id']}/draft"
+
+    # Initialize via the RDM files API, without uploading content or committing
+    res = client.post(f"{draft_url}/files", json=[{"key": "big.zip"}], headers=headers)
+    assert res.status_code == 201, res.json
+
+    res = client.get(deposit["links"]["self"], headers=headers)
+    assert res.status_code == 200, res.json
+    assert [(f["filename"], f["checksum"]) for f in res.json["files"]] == [
+        ("big.zip", None)
+    ]
+
+    res = client.get(deposit["links"]["files"], headers=headers)
+    assert res.status_code == 200, res.json
+    assert [(f["filename"], f["checksum"]) for f in res.json] == [("big.zip", None)]
+
+    res = client.get(draft_url, headers=headers)
+    assert res.status_code == 200, res.json
+    assert [(f["key"], f["checksum"]) for f in res.json["files"]] == [("big.zip", None)]

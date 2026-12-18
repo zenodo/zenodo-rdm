@@ -147,13 +147,15 @@ class LegacySchema(common.LegacySchema):
                 links["download"] = (
                     f"{current_app.config['SITE_API_URL']}/records/{obj['id']}/draft/files/{quoted_key}/content"
                 )
+                # Files whose upload hasn't completed yet have no checksum
+                checksum = f.get("checksum")
                 result.append(
                     {
                         "id": file_id,
                         "filename": f["key"],
                         "filesize": f["size"],
                         # skip the checksum algorithm prefix
-                        "checksum": f["checksum"].split(":", 1)[1],
+                        "checksum": checksum.split(":", 1)[1] if checksum else None,
                         "links": links,
                     }
                 )
