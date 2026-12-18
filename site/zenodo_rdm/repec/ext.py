@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 CERN
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""ZenodoRDM RePEc extension."""
+
+from zenodo_rdm.repec import config
+
+
+class ZenodoRePEc:
+    """Zenodo RePEc extension."""
+
+    def __init__(self, app=None):
+        """Extension initialization."""
+        if app:
+            self.init_app(app)
+
+    @staticmethod
+    def init_config(app):
+        """Initialize configuration defaults."""
+        for k in dir(config):
+            if k.startswith("REPEC_"):
+                app.config.setdefault(k, getattr(config, k))
+
+    def init_app(self, app):
+        """Flask application initialization."""
+        self.init_config(app)
+        app.extensions["zenodo-repec"] = self

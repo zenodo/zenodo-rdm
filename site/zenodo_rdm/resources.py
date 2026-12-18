@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2025 CERN
+# SPDX-FileCopyrightText: 2025-2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Zenodo resources config."""
 
@@ -30,6 +30,9 @@ record_serializers.update(
         ),
         "application/x-bibtex": ResponseHandler(
             serializers.ZenodoBibtexSerializer(), headers=etag_headers
+        ),
+        "application/x-redif": ResponseHandler(
+            serializers.ZenodoReDIFSerializer(), headers=etag_headers
         ),
     }
 )
