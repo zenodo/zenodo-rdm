@@ -24,35 +24,57 @@
 
 {% block side_column_content %}
   <section class="sidebar-container">
-    <h2 class="ui medium top attached header mt-0">{{ _("Why use Zenodo?") }} </h2>
-    <div class="ui segment bottom attached rdm-sidebar">
-      <ul class="m-0">
-        <li>
-          <strong>Safe</strong> — Your research is stored safely for the future in CERN’s Data Centre for as long as CERN exists
-        </li>
-        <li>
-          <strong>Trusted</strong> — Built and operated by CERN and OpenAIRE to ensure that everyone can join in Open Science
-        </li>
-        <li>
-          <strong>Citeable</strong> — Every upload is assigned a Digital Object Identifier (DOI), to make them citable and trackable
-        </li>
-        <li>
-          <strong>No waiting time</strong> — Uploads are made available online as soon as you hit publish, and your DOI is registered within seconds
-        </li>
-        <li>
-         <strong>Open or closed</strong> — Share e.g. anonymized clinical trial data with only medical professionals via our restricted access mode
-        </li>
-        <li>
-          <strong>Versioning</strong> — Easily update your dataset with our versioning feature
-        </li>
-        <li>
-          <strong>GitHub and GitLab integration</strong> — Easily preserve your Git repository in Zenodo
-        </li>
-        <li>
-          <strong>Usage statistics</strong> — All uploads display standards compliant usage statistics
-        </li>
-      </ul>
-    </div>
+    {% if latest_blog_posts %}
+      <h2 class="ui medium top attached header mt-0">{{ _("Latest from the blog") }}</h2>
+      <div class="ui segment bottom attached rdm-sidebar">
+        <div id="latest-blog-posts">
+          <ul class="ui relaxed divided link items m-0 pl-0">
+            {% for post in latest_blog_posts[:3] %}
+              <li class="item rel-pt-1 rel-pb-1">
+                <div class="content">
+                  <a href="{{ post.url }}" target="_blank" rel="noopener noreferrer">{{ post.title }}</a>
+                  <div class="meta">{{ post.date }}</div>
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+
+        <a class="ui basic button fluid rel-mt-2" href="https://blog.zenodo.org" target="_blank" rel="noopener noreferrer">
+          {{ _("Visit the blog") }}
+        </a>
+      </div>
+    {% else %}
+      <h2 class="ui medium top attached header mt-0">{{ _("Why use Zenodo?") }} </h2>
+      <div class="ui segment bottom attached rdm-sidebar">
+        <ul class="m-0">
+          <li>
+            <strong>Safe</strong> — Your research is stored safely for the future in CERN’s Data Centre for as long as CERN exists
+          </li>
+          <li>
+            <strong>Trusted</strong> — Built and operated by CERN and OpenAIRE to ensure that everyone can join in Open Science
+          </li>
+          <li>
+            <strong>Citeable</strong> — Every upload is assigned a Digital Object Identifier (DOI), to make them citable and trackable
+          </li>
+          <li>
+            <strong>No waiting time</strong> — Uploads are made available online as soon as you hit publish, and your DOI is registered within seconds
+          </li>
+          <li>
+           <strong>Open or closed</strong> — Share e.g. anonymized clinical trial data with only medical professionals via our restricted access mode
+          </li>
+          <li>
+            <strong>Versioning</strong> — Easily update your dataset with our versioning feature
+          </li>
+          <li>
+            <strong>GitHub and GitLab integration</strong> — Easily preserve your Git repository in Zenodo
+          </li>
+          <li>
+            <strong>Usage statistics</strong> — All uploads display standards compliant usage statistics
+          </li>
+        </ul>
+      </div>
+    {% endif %}
   </section>
 
   <section class="sidebar-container">

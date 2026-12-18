@@ -280,6 +280,9 @@ ZENODO_FRONTPAGE_RECENT_UPLOADS_QUERY = dsl.query.Bool(
 
 ZENODO_FRONTPAGE_CACHE_TIMEOUT = 60 * 30
 
+# Blog feed polled for the frontpage's "Latest from the blog" box.
+ZENODO_FRONTPAGE_BLOG_FEED_URL = "https://blog.zenodo.org/feed.xml"
+
 # Seasonal theme
 # ==============
 ZENODO_SEASONAL_THEME = None
