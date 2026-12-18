@@ -30,10 +30,15 @@
     }
   }
   
-  #records-list {
+  #records-list,
+  #latest-blog-posts {
     .ui.items {
       li.item {
         padding-left: 0 !important; // Needed because of override for li ~ .item
       }
     }
+  }
+
+  #latest-blog-posts a {
+    color: inherit;
   }

@@ -5,7 +5,7 @@
 
 from flask import Blueprint, current_app, render_template
 
-from .api import featured_communities, recent_uploads
+from .api import featured_communities, latest_blog_posts, recent_uploads
 from .filters import is_blr_related_record, is_verified_community, is_verified_record
 
 
@@ -16,6 +16,7 @@ def index():
         show_intro_section=current_app.config["THEME_SHOW_FRONTPAGE_INTRO_SECTION"],
         recent_uploads=recent_uploads(),
         featured_communities=featured_communities(),
+        latest_blog_posts=latest_blog_posts(),
     )
 
 
