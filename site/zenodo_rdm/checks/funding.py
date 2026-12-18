@@ -11,7 +11,7 @@ import json
 import requests
 from flask import current_app
 from invenio_access.permissions import system_identity
-from invenio_checks.base import Check, CheckResult
+from invenio_checks.base import Check, CheckPending, CheckResult
 from invenio_checks.models import CheckConfig
 from invenio_communities.proxies import current_communities
 from invenio_pidstore.errors import PIDDoesNotExistError
@@ -123,7 +123,7 @@ class FundingCheck(Check):
         input_hash = self._get_input_hash(check_metadata, awards)
         return previous_run.state.get("input_hash") != input_hash
 
-    def run(self, record, config: CheckConfig, **kwargs):
+    def run(self, record, config: CheckConfig, state=None, **kwargs):
         """Run the funding relevance check on a record with the given configuration."""
         def get_updated_result(check_result, message, success, orcha=False):
             check_result.success = success
@@ -186,8 +186,12 @@ class FundingCheck(Check):
             ), {"input_hash": input_hash}
 
         try:
-            response = run_funding_relevance_workflow(check_metadata, award_descriptions[0])
-
+            response = run_funding_relevance_workflow(
+                check_metadata, award_descriptions[0], state=state
+            )
+        except CheckPending:
+            # `run_check_async` will retry
+            raise
         except (RuntimeError, requests.ConnectionError, requests.HTTPError):
             return get_updated_result(
                 check_result,
