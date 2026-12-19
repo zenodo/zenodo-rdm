@@ -2,15 +2,31 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Profile pictures for Zenodo accounts."""
 
+from functools import wraps
 from io import BytesIO
 
-from flask import Blueprint, abort, current_app, flash, redirect, request, url_for
+from flask import (
+    Blueprint,
+    abort,
+    current_app,
+    flash,
+    g,
+    redirect,
+    request,
+    send_file,
+    url_for,
+)
 from flask_login import current_user, login_required
+from flask_principal import UserNeed
 from flask_wtf import FlaskForm
 from invenio_db import db
+from invenio_db.uow import unit_of_work
 from invenio_i18n import gettext as _
+from invenio_records_resources.services.errors import PermissionDeniedError
 from PIL import Image, ImageDraw, ImageOps
-from werkzeug.exceptions import RequestEntityTooLarge
+from sqlalchemy.dialects.postgresql import insert
+from werkzeug.exceptions import RequestedRangeNotSatisfiable, RequestEntityTooLarge
+from werkzeug.http import generate_etag
 
 blueprint = Blueprint("zenodo_profile_picture", __name__)
 MAX_BYTES = 5 * 1024 * 1024
@@ -29,6 +45,43 @@ class ProfilePicture(db.Model):
         primary_key=True,
     )
     data = db.Column(db.LargeBinary, nullable=False)
+
+
+class ProfilePictureService:
+    """Manage the current account's profile picture."""
+
+    def check_permission(self, identity, user_id):
+        """Only the owner of an editable profile may change its picture."""
+        return (
+            not current_app.config["USERPROFILES_READ_ONLY"]
+            and identity.id is not None
+            and identity.id == user_id
+            and UserNeed(user_id) in identity.provides
+        )
+
+    @unit_of_work()
+    def update(self, identity, user_id, data, uow=None):
+        """Store a normalized thumbnail, or remove it when data is None."""
+        if not self.check_permission(identity, user_id):
+            raise PermissionDeniedError("update_profile_picture")
+
+        if data is None:
+            uow.session.execute(
+                db.delete(ProfilePicture).where(ProfilePicture.user_id == user_id)
+            )
+            return
+
+        # Two first uploads can race. Let PostgreSQL serialize them on the key.
+        stmt = insert(ProfilePicture).values(user_id=user_id, data=data)
+        uow.session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[ProfilePicture.user_id],
+                set_={"data": stmt.excluded.data},
+            )
+        )
+
+
+profile_pictures = ProfilePictureService()
 
 
 def _thumbnail(upload):
@@ -89,9 +142,8 @@ def update_picture():
 
     action = request.form.get("action")
     if action == "remove":
-        ProfilePicture.query.filter_by(user_id=current_user.id).delete()
-        db.session.commit()
-        flash(_("Profile picture removed."), "success")
+        data = None
+        message = _("Profile picture removed.")
     elif action == "upload":
         upload = request.files.get("picture")
         try:
@@ -106,38 +158,58 @@ def update_picture():
                 ),
                 "error",
             )
-        else:
-            db.session.merge(ProfilePicture(user_id=current_user.id, data=data))
-            db.session.commit()
-            flash(_("Profile picture updated."), "success")
+            return redirect(url_for("invenio_userprofiles.profile"), code=303)
+        message = _("Profile picture updated.")
     else:
         abort(400)
+
+    try:
+        profile_pictures.update(g.identity, current_user.id, data)
+    except PermissionDeniedError:
+        abort(403)
+    flash(message, "success")
     return redirect(url_for("invenio_userprofiles.profile"), code=303)
 
 
 def register_avatar_handler(app):
     """Serve pictures through Invenio's existing, permission-checked avatar URL."""
+    original = app.view_functions["users.avatar"]
 
-    @app.after_request
-    def user_avatar(response):
-        # Leave authorization, hidden users, and group avatars to Invenio.
-        if (
-            request.endpoint != "users.avatar"
-            or request.method not in ("GET", "HEAD")
-            or response.status_code not in (200, 206, 304)
-            or response.mimetype != "image/svg+xml"
-            or request.view_args["id"] is None
-        ):
-            return response
+    @app.endpoint("users.avatar")
+    @wraps(original)
+    def user_avatar(**kwargs):
+        if kwargs["id"] is None:
+            return original(**kwargs)
 
-        picture = db.session.get(ProfilePicture, int(request.view_args["id"]))
+        user_id = int(kwargs["id"])
+        try:
+            # Invenio authorizes the viewer before sending the initials.
+            response = original(**kwargs)
+        except RequestedRangeNotSatisfiable:
+            # A byte offset beyond the SVG can still be valid for the PNG.
+            picture = db.session.get(ProfilePicture, user_id)
+            if picture is None:
+                raise
+        else:
+            if response.mimetype != "image/svg+xml" or response.status_code not in (
+                200,
+                206,
+                304,
+                412,
+            ):
+                return response
+            picture = db.session.get(ProfilePicture, user_id)
+            if picture is not None:
+                response.close()
+
         if picture is not None:
-            # A 304 for the initials may be stale after the first upload.
-            response.close()
-            response = app.response_class(picture.data, mimetype="image/png")
-            response.headers["Content-Disposition"] = "inline; filename=avatar.png"
-            response.add_etag()
-            response.make_conditional(request)
+            # Evaluate all preconditions and ranges against the actual picture.
+            response = send_file(
+                BytesIO(picture.data),
+                mimetype="image/png",
+                download_name="avatar.png",
+                etag=generate_etag(picture.data),
+            )
 
         # Revalidate both representations on change of image or viewer.
         response.headers["Cache-Control"] = "private, no-cache"

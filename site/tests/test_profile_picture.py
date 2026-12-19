@@ -5,10 +5,12 @@
 from io import BytesIO
 
 import pytest
+from invenio_db.uow import UnitOfWork
+from invenio_records_resources.services.errors import PermissionDeniedError
 from lxml import html
 from PIL import Image
 
-from zenodo_rdm.avatars import _thumbnail
+from zenodo_rdm.avatars import ProfilePicture, _thumbnail, profile_pictures
 
 BASE_URL = "https://127.0.0.1:5000"
 PROFILE_URL = f"{BASE_URL}/account/settings/profile"
@@ -94,6 +96,50 @@ def test_upload_replace_and_remove_picture(client, test_user):
     assert b"Remove picture" not in client.get(PROFILE_URL).data
 
 
+def test_picture_service_checks_ownership_and_joins_unit_of_work(
+    db, test_user, community_owner
+):
+    """Only the owner can write, and the caller can roll the change back."""
+    user_id = test_user.user.id
+    data = _thumbnail(BytesIO(_png("red")))
+    for value in (data, None):
+        with pytest.raises(PermissionDeniedError):
+            profile_pictures.update(community_owner.identity, user_id, value)
+
+    with UnitOfWork() as uow:
+        profile_pictures.update(test_user.identity, user_id, data, uow=uow)
+        assert uow.session.get(ProfilePicture, user_id).data == data
+        uow.rollback()
+    assert db.session.get(ProfilePicture, user_id) is None
+
+
+def test_picture_preconditions_and_ranges(client, test_user):
+    """Evaluate If-Match and byte offsets against the selected representation."""
+    client = test_user.login(client)
+    url = f"{BASE_URL}/api/users/{test_user.id}/avatar.svg"
+    initials = client.get(url)
+    offset = len(initials.data)
+    byte_range = {"Range": f"bytes={offset}-"}
+    assert client.get(url, headers=byte_range).status_code == 416
+
+    assert _upload(client, _png("red")).status_code == 303
+    picture = client.get(url)
+    assert len(picture.data) > offset
+    current = {"If-Match": picture.headers["ETag"]}
+    stale = {"If-Match": initials.headers["ETag"]}
+    matched = client.get(url, headers=current)
+    assert matched.status_code == 200
+    assert matched.data == picture.data
+    assert client.head(url, headers=current).status_code == 200
+    assert client.get(url, headers=stale).status_code == 412
+    partial = client.get(url, headers=byte_range)
+    assert partial.status_code == 206
+    assert partial.data == picture.data[offset:]
+    assert partial.content_range.length == len(picture.data)
+    invalid = {"Range": f"bytes={len(picture.data)}-"}
+    assert client.get(url, headers=invalid).status_code == 416
+
+
 @pytest.mark.parametrize(
     "invalid, message",
     [("spoofed", b"Choose a valid"), ("oversized", b"5 MB or less")],
@@ -132,6 +178,7 @@ def test_picture_visibility(app, client, test_user, community_owner):
     assert client.post(PROFILE_URL, data=preferences).status_code == 303
     headers = {"If-None-Match": picture.headers["ETag"]}
     assert viewer.get(avatar_url, headers=headers).status_code == 404
+    assert viewer.get(avatar_url, headers={"Range": "bytes=500-"}).status_code == 404
     assert client.get(avatar_url).mimetype == "image/png"
     client.get(f"{BASE_URL}/logout/", follow_redirects=True)
     assert client.get(avatar_url).status_code == 404
