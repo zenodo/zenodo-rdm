@@ -12,6 +12,7 @@ zenodo-dev = "zenodo_rdm.cli:zenodo_dev"
 
 [project.entry-points."invenio_base.blueprints"]
 zenodo_rdm = "zenodo_rdm.theme.views:create_blueprint"
+zenodo_profile_picture = "zenodo_rdm.avatars:blueprint"
 zenodo_support = "zenodo_rdm.support.views:create_blueprint"
 zenodo_orcha_waitlist = "zenodo_rdm.orcha.views:create_blueprint"
 zenodo_orcha = "zenodo_rdm.orcha.extraction:create_blueprint"
@@ -50,6 +51,7 @@ zenodo_legacy = "zenodo_rdm.legacy.ext:register_services"
 
 [project.entry-points."invenio_base.api_finalize_app"]
 zenodo_legacy = "zenodo_rdm.legacy.ext:register_services"
+zenodo_profile_picture = "zenodo_rdm.avatars:register_avatar_handler"
 
 [project.entry-points."invenio_celery.tasks"]
 zenodo_rdm_metrics = "zenodo_rdm.metrics.tasks"
@@ -65,6 +67,7 @@ deposit_actions_scope = "zenodo_rdm.legacy.scopes:deposit_actions_scope"
 
 [project.entry-points."invenio_db.models"]
 zenodo_rdm_moderation = "zenodo_rdm.moderation.models"
+zenodo_profile_picture = "zenodo_rdm.avatars"
 
 [project.entry-points."invenio_assets.webpack"]
 zenodo_rdm_theme = "zenodo_rdm.webpack:theme"

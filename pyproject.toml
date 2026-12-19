@@ -13,6 +13,7 @@ dependencies = [
     "github3.py>=3.0.0",
     "zammad-py>=3.0.0,<4.0.0",
     "pyvips>=2.2.2,<3.0.0",
+    "pillow>=13.0.0",
     "invenio-swh",
     "uwsgi>=2.0",
     "uwsgitop>=0.11",

@@ -1,0 +1,47 @@
+{#
+  SPDX-FileCopyrightText: 2026 CERN
+  SPDX-License-Identifier: GPL-3.0-or-later
+#}
+{%- extends "invenio_userprofiles/settings/profile.html" %}
+
+{%- block settings_body %}
+  <div class="ui segment">
+    <div class="ui stackable grid">
+      <div class="three wide column">
+        <img class="ui tiny circular image" alt="{{ _('Current profile picture') }}"
+             src="{{ invenio_url_for('users.avatar', id=current_user.id) }}">
+      </div>
+      <div class="thirteen wide column">
+        {%- if not config.USERPROFILES_READ_ONLY %}
+          {%- set picture_form, has_picture = profile_picture_form() %}
+          <form class="ui form" method="post" enctype="multipart/form-data"
+                aria-label="{{ _('Profile picture') }}"
+                action="{{ url_for('zenodo_profile_picture.update_picture') }}">
+            {{ picture_form.hidden_tag() }}
+            <div class="field">
+              <label for="picture">{{ _('Profile picture') }}</label>
+              <input type="file" id="picture" name="picture" required
+                     accept="image/jpeg,image/png,image/webp" aria-describedby="picture-help">
+              <p id="picture-help" class="ui small text">
+                {{ _('Choose a still JPEG, PNG or WebP up to 5 MB and 20 megapixels.') }}
+                {{ _('Your picture will be cropped to a circle and follow your profile visibility settings.') }}
+              </p>
+            </div>
+            <button class="ui primary labeled icon button" type="submit" name="action" value="upload">
+              <i aria-hidden="true" class="upload icon"></i>
+              {{ _('Replace picture') if has_picture else _('Upload picture') }}
+            </button>
+            {%- if has_picture %}
+              <button class="ui basic button" type="submit" name="action" value="remove" formnovalidate>
+                {{ _('Remove picture') }}
+              </button>
+            {%- endif %}
+          </form>
+        {%- else %}
+          <h3 class="ui small header">{{ _('Profile picture') }}</h3>
+        {%- endif %}
+      </div>
+    </div>
+  </div>
+  {{ super() }}
+{%- endblock %}

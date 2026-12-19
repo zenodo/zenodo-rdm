@@ -35,6 +35,8 @@ from .support.schema import RECORD_LINK_ENTRY_PATTERN
 
 # I18N_TRANSLATIONS_PATHS = [os.path.abspath("./site/zenodo_rdm/translations")]
 
+USERPROFILES_PROFILE_TEMPLATE = "zenodo_rdm/profile.html"
+
 # API endpoint to Zammad instance
 SUPPORT_ZAMMAD_ENDPOINT = "http://localhost:8080/api/v1"
 
