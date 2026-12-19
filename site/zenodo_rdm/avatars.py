@@ -13,7 +13,6 @@ from flask import (
     g,
     redirect,
     request,
-    send_file,
     url_for,
 )
 from flask_login import current_user, login_required
@@ -171,6 +170,36 @@ def update_picture():
     return redirect(url_for("invenio_userprofiles.profile"), code=303)
 
 
+def _picture_response(data):
+    """Check PNG preconditions before considering a partial GET (RFC 9110 §13.2.2)."""
+    etag = generate_etag(data)
+    response = current_app.response_class(mimetype="image/png")
+    response.set_etag(etag)
+    if request.if_match and not request.if_match.contains(etag):
+        response.status_code = 412
+        return response
+    if request.if_none_match.contains_weak(etag):
+        response.status_code = 304
+        return response
+
+    response.set_data(data)
+    response.headers["Content-Disposition"] = "inline; filename=avatar.png"
+    response.accept_ranges = "bytes"
+    if (
+        request.method == "GET"
+        and "Range" in request.headers
+        and request.headers.get("If-Range") in (None, response.headers["ETag"])
+    ):
+        # Werkzeug processes Range first. Pass only the range after checking
+        # the validators above, including the strong comparison for If-Range.
+        response.make_conditional(
+            {"REQUEST_METHOD": "GET", "HTTP_RANGE": request.headers["Range"]},
+            accept_ranges=True,
+            complete_length=len(data),
+        )
+    return response
+
+
 def register_avatar_handler(app):
     """Serve pictures through Invenio's existing, permission-checked avatar URL."""
     original = app.view_functions["users.avatar"]
@@ -203,13 +232,7 @@ def register_avatar_handler(app):
                 response.close()
 
         if picture is not None:
-            # Evaluate all preconditions and ranges against the actual picture.
-            response = send_file(
-                BytesIO(picture.data),
-                mimetype="image/png",
-                download_name="avatar.png",
-                etag=generate_etag(picture.data),
-            )
+            response = _picture_response(picture.data)
 
         # Revalidate both representations on change of image or viewer.
         response.headers["Cache-Control"] = "private, no-cache"

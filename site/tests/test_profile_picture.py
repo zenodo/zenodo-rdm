@@ -140,6 +140,41 @@ def test_picture_preconditions_and_ranges(client, test_user):
     assert client.get(url, headers=invalid).status_code == 416
 
 
+def test_picture_validators_precede_ranges(client, test_user):
+    """Check the PNG validator before serving or rejecting a requested range."""
+    client = test_user.login(client)
+    url = f"{BASE_URL}/api/users/{test_user.id}/avatar.svg"
+    assert _upload(client, _png("red")).status_code == 303
+    picture = client.get(url)
+    etag = picture.headers["ETag"]
+    requested = {"Range": "bytes=0-1"}
+    for headers, status in [
+        ({"If-Match": '"stale"'}, 412),
+        ({"If-Match": f"W/{etag}"}, 412),
+        ({"If-None-Match": etag}, 304),
+        ({"If-None-Match": f"W/{etag}"}, 304),
+        ({"If-Match": etag, "If-None-Match": "*"}, 304),
+    ]:
+        response = client.get(url, headers={**requested, **headers})
+        assert response.status_code == status
+        assert response.headers["ETag"] == etag
+        assert "Content-Range" not in response.headers
+        assert not response.data
+
+    for headers in ({"If-Match": etag}, {"If-Match": "*"}, {"If-Range": etag}):
+        partial = client.get(url, headers={**requested, **headers})
+        assert partial.status_code == 206
+        assert partial.data == picture.data[:2]
+
+    for stale in ('"stale"', f"W/{etag}"):
+        full = client.get(url, headers={**requested, "If-Range": stale})
+        assert full.status_code == 200
+        assert full.data == picture.data
+    assert client.head(url, headers=requested).status_code == 200
+    invalid = {"Range": f"bytes={len(picture.data)}-", "If-None-Match": etag}
+    assert client.get(url, headers=invalid).status_code == 304
+
+
 @pytest.mark.parametrize(
     "invalid, message",
     [("spoofed", b"Choose a valid"), ("oversized", b"5 MB or less")],
