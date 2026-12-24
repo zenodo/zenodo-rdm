@@ -28,10 +28,48 @@ def _redirector_rule_sources():
     raise AssertionError("REDIRECTOR_RULES not found in config")
 
 
+def _redirector_rule_target_names():
+    """Return a mapping of rule name to ``target`` function name."""
+    tree = ast.parse(CONFIG_PATH.read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "REDIRECTOR_RULES" for t in node.targets
+        ):
+            targets = {}
+            for key, value in zip(node.value.keys, node.value.values):
+                for k, v in zip(value.keys, value.values):
+                    if (
+                        isinstance(k, ast.Constant)
+                        and k.value == "target"
+                        and isinstance(v, ast.Name)
+                    ):
+                        targets[key.value] = v.id
+            return targets
+    raise AssertionError("REDIRECTOR_RULES not found in config")
+
+
 def test_github_latest_doi_rules_use_badge_prefix():
     """Latest-DOI badge links live under ``/badge/latestdoi/`` (not 404)."""
     sources = _redirector_rule_sources()
     assert sources["redirect_github_latest_doi"] == "/badge/latestdoi/<int:github_id>"
     assert sources["redirect_github_latest_doi_legacy"] == (
         "/badge/latestdoi/<int:user_id>/<path:repo_name>"
+    )
+
+
+def test_legacy_unprefixed_latest_doi_paths_still_registered():
+    """Old ``/latestdoi/...`` links still resolve to the same view functions."""
+    sources = _redirector_rule_sources()
+    targets = _redirector_rule_target_names()
+    assert "/latestdoi/<int:github_id>" in sources.values()
+    assert "/latestdoi/<int:user_id>/<path:repo_name>" in sources.values()
+    assert (
+        targets["redirect_github_latest_doi_unprefixed"]
+        == targets["redirect_github_latest_doi"]
+        == "redirect_github_latest_doi"
+    )
+    assert (
+        targets["redirect_github_latest_doi_legacy_unprefixed"]
+        == targets["redirect_github_latest_doi_legacy"]
+        == "redirect_github_latest_doi_legacy"
     )
