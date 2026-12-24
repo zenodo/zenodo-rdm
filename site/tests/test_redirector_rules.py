@@ -61,8 +61,10 @@ def test_legacy_unprefixed_latest_doi_paths_still_registered():
     """Old ``/latestdoi/...`` links still resolve to the same view functions."""
     sources = _redirector_rule_sources()
     targets = _redirector_rule_target_names()
-    assert "/latestdoi/<int:github_id>" in sources.values()
-    assert "/latestdoi/<int:user_id>/<path:repo_name>" in sources.values()
+    assert sources["redirect_github_latest_doi_unprefixed"] == "/latestdoi/<int:github_id>"
+    assert sources["redirect_github_latest_doi_legacy_unprefixed"] == (
+        "/latestdoi/<int:user_id>/<path:repo_name>"
+    )
     assert (
         targets["redirect_github_latest_doi_unprefixed"]
         == targets["redirect_github_latest_doi"]
