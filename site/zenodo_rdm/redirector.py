@@ -341,7 +341,7 @@ def _github_latest_doi_redirect(repo):
 def redirect_github_latest_doi():
     """Implements redirector view function for legacy GitHub latest-DOI URLs.
 
-    /latestdoi/<int:github_id> -> GET <latest release record url>
+    /badge/latestdoi/<int:github_id> -> GET <latest release record url>
 
     :return: url for the release's record
     :rtype: str
@@ -358,7 +358,7 @@ def redirect_github_latest_doi():
 def redirect_github_latest_doi_legacy():
     """Implements redirector view function for legacy GitHub latest-DOI URLs.
 
-    /latestdoi/<int:user_id>/<path:repo_name> -> GET <latest release record url>
+    /badge/latestdoi/<int:user_id>/<path:repo_name> -> GET <latest release record url>
 
     :return: url for the release's record
     :rtype: str

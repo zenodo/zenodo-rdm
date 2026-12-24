@@ -450,11 +450,21 @@ REDIRECTOR_RULES = {
         "target": redirect_github_badge_index_legacy,
     },
     "redirect_github_latest_doi": {
-        "source": "/latestdoi/<int:github_id>",
+        "source": "/badge/latestdoi/<int:github_id>",
         "rule_options": {"strict_slashes": False},
         "target": redirect_github_latest_doi,
     },
     "redirect_github_latest_doi_legacy": {
+        "source": "/badge/latestdoi/<int:user_id>/<path:repo_name>",
+        "rule_options": {"strict_slashes": False},
+        "target": redirect_github_latest_doi_legacy,
+    },
+    "redirect_github_latest_doi_unprefixed": {
+        "source": "/latestdoi/<int:github_id>",
+        "rule_options": {"strict_slashes": False},
+        "target": redirect_github_latest_doi,
+    },
+    "redirect_github_latest_doi_legacy_unprefixed": {
         "source": "/latestdoi/<int:user_id>/<path:repo_name>",
         "rule_options": {"strict_slashes": False},
         "target": redirect_github_latest_doi_legacy,
