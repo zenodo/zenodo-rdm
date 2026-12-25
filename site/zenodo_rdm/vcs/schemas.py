@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2023 CERN
+# SPDX-FileCopyrightText: 2023-2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Github specific schemas."""
 
@@ -47,6 +47,9 @@ class AuthorSchema(Schema):
         """
         family_name = original.get("family-names")
         given_name = original.get("given-names")
+        name_particle = original.get("name-particle")
+        if family_name and name_particle:
+            family_name = f"{name_particle} {family_name}"
         org_name = original.get("name")
         if org_name:
             name = org_name
