@@ -47,9 +47,11 @@ zenodo_rdm_exporter = "zenodo_rdm.exporter.views:blueprint"
 
 [project.entry-points."invenio_base.finalize_app"]
 zenodo_legacy = "zenodo_rdm.legacy.ext:register_services"
+zenodo_chunked_requests = "zenodo_rdm.wsgi:register_chunked_requests"
 
 [project.entry-points."invenio_base.api_finalize_app"]
 zenodo_legacy = "zenodo_rdm.legacy.ext:register_services"
+zenodo_chunked_requests = "zenodo_rdm.wsgi:register_chunked_requests"
 
 [project.entry-points."invenio_celery.tasks"]
 zenodo_rdm_metrics = "zenodo_rdm.metrics.tasks"
