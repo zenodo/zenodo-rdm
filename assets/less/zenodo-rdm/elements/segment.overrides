@@ -58,7 +58,7 @@
     background-color: transparent;
     font-size: @big;
     border: none;
-    font-weight: 500;
+    font-weight: @semibold;
     padding: @sidebarVerticalPadding @sidebarHorizontalPadding (.75 * @sidebarHorizontalPadding);
   }
 

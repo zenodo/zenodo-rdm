@@ -26,8 +26,9 @@
 
 
 // Font weights
-@normal: 300;
-@semibold: 500;
+// Keyword (= 400) rather than a number: Semantic UI also uses it for font-style.
+@normal: normal;
+@semibold: 600;
 @bold: 700;
 
 @headerFontWeight: @normal;
