@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Custom fields."""
 
+from invenio_i18n import lazy_gettext as _
 from invenio_rdm_records.contrib.codemeta import (
     CODEMETA_CUSTOM_FIELDS,
     CODEMETA_CUSTOM_FIELDS_UI,
@@ -29,6 +30,8 @@ from invenio_rdm_records.contrib.thesis import (
     THESIS_NAMESPACE,
 )
 
+from invenio_records_resources.services.custom_fields import KeywordCF
+
 from .domain_fields import (
     AUDIOVIS_FIELDS,
     AUDIOVIS_FIELDS_UI,
@@ -47,6 +50,7 @@ NAMESPACES = {
     "openbiodiv": "http://openbiodiv.net/ontology#",
     "obo": "http://purl.obolibrary.org/obo/",
     "dc": "http://purl.org/dc/terms/",
+    "zenodo": "https://zenodo.org/terms/",
     "legacy": "",
     **CODEMETA_NAMESPACE,  # TODO enable when fixed (see https://github.com/zenodo/rdm-project/issues/217)
     **JOURNAL_NAMESPACE,
@@ -57,6 +61,7 @@ NAMESPACES = {
 
 
 CUSTOM_FIELDS = [
+    KeywordCF(name="zenodo:redirect_url"),
     *BIODIV_FIELDS,
     *AUDIOVIS_FIELDS,
     # codemeta,
@@ -80,6 +85,24 @@ MEETING_CUSTOM_FIELDS_UI["hide_from_landing_page"] = True
 
 # Custom fields UI components
 CUSTOM_FIELDS_UI = [
+    {
+        "section": _("Record redirect"),
+        "icon": "linkify",
+        "hide_from_landing_page": True,
+        "fields": [
+            dict(
+                field="zenodo:redirect_url",
+                ui_widget="Input",
+                props=dict(
+                    label=_("Related work URL"),
+                    description=_(
+                        "Copy an approved HTTPS URL from Related works to redirect "
+                        "visitors after publication. Leave blank to show the record."
+                    ),
+                ),
+            )
+        ],
+    },
     # codemeta
     CODEMETA_CUSTOM_FIELDS_UI,  # TODO enable when fixed (see https://github.com/zenodo/rdm-project/issues/217)
     # publishing information

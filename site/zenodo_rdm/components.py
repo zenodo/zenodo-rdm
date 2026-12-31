@@ -3,6 +3,9 @@
 """Custom Metadata component."""
 
 from invenio_drafts_resources.services.records.components import ServiceComponent
+from marshmallow import ValidationError
+
+from .related_redirect import FIELD, destination, redirect_landing_page
 
 
 class CustomMetadataComponent(ServiceComponent):
@@ -24,9 +27,17 @@ class CustomMetadataComponent(ServiceComponent):
         """Update record metadata."""
         self._update_thesis_to_dissertation(record)
 
+    def read(self, identity, record=None, **kwargs):
+        """Handle optional public redirects."""
+        redirect_landing_page(record)
+
     def publish(self, identity, draft=None, record=None, **kwargs):
         """Update record metadata."""
         self._update_thesis_to_dissertation(record)
+        if record.get("custom_fields", {}).get(FIELD) and not destination(record):
+            raise ValidationError(
+                {"custom_fields": {FIELD: ["Use an approved HTTPS URL from Related works."]}}
+            )
 
     def edit(self, identity, draft=None, record=None, **kwargs):
         """Update record metadata."""
