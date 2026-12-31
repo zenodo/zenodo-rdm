@@ -3,6 +3,7 @@
 """Custom Metadata component."""
 
 from invenio_drafts_resources.services.records.components import ServiceComponent
+from invenio_i18n import gettext as _
 from marshmallow import ValidationError
 
 from .related_redirect import FIELD, destination, redirect_landing_page
@@ -39,8 +40,10 @@ class CustomMetadataComponent(ServiceComponent):
                 {
                     "custom_fields": {
                         FIELD: [
-                            "Use an HTTPS URL from Related works with a valid, "
-                            "unblocked external domain."
+                            _(
+                                "Use an HTTPS URL from Related works with a valid, "
+                                "unblocked external domain."
+                            )
                         ]
                     }
                 }

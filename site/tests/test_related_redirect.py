@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 CERN
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Landing page redirect tests."""
 
@@ -5,8 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 from flask import Flask
+from flask_babel import Babel
+from marshmallow import ValidationError
 
-from zenodo_rdm.related_redirect import FIELD, redirect_landing_page
+from zenodo_rdm.components import CustomMetadataComponent
+from zenodo_rdm.related_redirect import FIELD
 
 URL = "https://repository.ruangkarya.id/book/antropologi-budaya-sebagai-ilmu-bantu-sejarah/"
 PATH = "/records/25821722"
@@ -26,19 +30,27 @@ def record():
         custom_fields={FIELD: URL},
         metadata={"related_identifiers": [{"scheme": "url", "identifier": URL}]},
     )
+    item.metadata = item["metadata"]
     item.deletion_status = SimpleNamespace(is_deleted=False)
     return item
 
 
 @pytest.fixture
-def client(record):
+def component():
+    """Create the metadata component without a backing service."""
+    return CustomMetadataComponent(service=None)
+
+
+@pytest.fixture
+def client(record, component):
     """Exercise Flask's response handling around the service hook."""
     app = Flask(__name__)
+    Babel(app)
 
     @app.route("/records/<pid_value>", endpoint="invenio_app_rdm_records.record_detail")
     @app.route("/api/records/<pid_value>")
     def detail(pid_value):
-        redirect_landing_page(record)
+        component.read(identity=None, record=record)
         return "normal"
 
     return app.test_client()
@@ -125,3 +137,26 @@ def test_publisher_changes_domain(client, record):
     response = client.get(PATH)
     assert response.status_code == 302
     assert response.location == url
+
+
+@pytest.mark.parametrize("url", [URL, ""])
+def test_publish_accepts_related_or_empty(client, component, record, url):
+    """Allow a matching related work or an empty redirect field."""
+    record["custom_fields"][FIELD] = url
+    with client.application.app_context():
+        component.publish(identity=None, record=record)
+
+
+@pytest.mark.parametrize("reason", ["blocked", "unrelated"])
+def test_publish_rejects_invalid_destination(client, component, record, reason):
+    """Report invalid destinations on the redirect field."""
+    if reason == "blocked":
+        client.application.config["RDM_RELATED_REDIRECT_BLOCKED_DOMAINS"] = [
+            "ruangkarya.id"
+        ]
+    else:
+        record.metadata["related_identifiers"] = []
+
+    with client.application.app_context(), pytest.raises(ValidationError) as error:
+        component.publish(identity=None, record=record)
+    assert error.value.messages["custom_fields"]["zenodo:redirect_url"]
