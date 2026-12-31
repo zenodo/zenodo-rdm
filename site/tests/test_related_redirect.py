@@ -34,7 +34,6 @@ def record():
 def client(record):
     """Exercise Flask's response handling around the service hook."""
     app = Flask(__name__)
-    app.config["RDM_RELATED_REDIRECT_HOSTS"] = ["repository.ruangkarya.id"]
 
     @app.route("/records/<pid_value>", endpoint="invenio_app_rdm_records.record_detail")
     @app.route("/api/records/<pid_value>")
@@ -67,7 +66,13 @@ def test_other_views(client, path):
     [
         "",
         URL.replace("https:", "http:"),
-        URL.replace(".id/", ".id.evil.org/"),
+        "https://localhost/path",
+        "https://192.168.0.1/path",
+        "https://[::1]/path",
+        "https://repo.local/path",
+        "https://repo.example.org:9000/path",
+        "https://repo..example.org/path",
+        "https://doi.org/10.5281/zenodo.25821722",
         URL.replace(".id/", ".id@evil.org/"),
         URL + "\n",
         "https://[bad",
@@ -92,9 +97,10 @@ def test_fallback(client, record):
     assert client.get(PATH).status_code == 200
 
 
-def test_revoked_host(client):
-    """Removing a host immediately disables existing redirects."""
-    client.application.config["RDM_RELATED_REDIRECT_HOSTS"] = []
+@pytest.mark.parametrize("domain", ["repository.ruangkarya.id", "RUANGKARYA.ID"])
+def test_blocked_domain(client, domain):
+    """Blocking a domain immediately disables existing redirects."""
+    client.application.config["RDM_RELATED_REDIRECT_BLOCKED_DOMAINS"] = [domain]
     assert client.get(PATH).data == b"normal"
 
 
@@ -108,3 +114,14 @@ def test_same_site(client):
     """Prevent redirects back to the configured repository."""
     client.application.config["SITE_UI_URL"] = "https://repository.ruangkarya.id"
     assert client.get(PATH).data == b"normal"
+
+
+def test_publisher_changes_domain(client, record):
+    """Publishers can select a new host without changing site configuration."""
+    url = "https://books.example.org/title/42"
+    record["custom_fields"][FIELD] = url
+    assert client.get(PATH).data == b"normal"
+    record["metadata"]["related_identifiers"][0]["identifier"] = url
+    response = client.get(PATH)
+    assert response.status_code == 302
+    assert response.location == url

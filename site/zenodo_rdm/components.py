@@ -36,7 +36,14 @@ class CustomMetadataComponent(ServiceComponent):
         self._update_thesis_to_dissertation(record)
         if record.get("custom_fields", {}).get(FIELD) and not destination(record):
             raise ValidationError(
-                {"custom_fields": {FIELD: ["Use an approved HTTPS URL from Related works."]}}
+                {
+                    "custom_fields": {
+                        FIELD: [
+                            "Use an HTTPS URL from Related works with a valid, "
+                            "unblocked external domain."
+                        ]
+                    }
+                }
             )
 
     def edit(self, identity, draft=None, record=None, **kwargs):

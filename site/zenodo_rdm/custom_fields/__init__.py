@@ -96,8 +96,8 @@ CUSTOM_FIELDS_UI = [
                 props=dict(
                     label=_("Related work URL"),
                     description=_(
-                        "Copy an approved HTTPS URL from Related works to redirect "
-                        "visitors after publication. Leave blank to show the record."
+                        "Copy the HTTPS URL of your repository from Related works. "
+                        "The URL sets the domain for this record. Leave blank to disable."
                     ),
                 ),
             )

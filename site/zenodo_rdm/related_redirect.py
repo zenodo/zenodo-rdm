@@ -1,12 +1,38 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Optional redirects for public record landing pages."""
 
+import re
 from urllib.parse import urlsplit
 
 from flask import current_app, has_request_context, redirect, request
 from werkzeug.exceptions import HTTPException
 
 FIELD = "zenodo:redirect_url"
+
+
+def allowed_domain(host):
+    """Check the publisher's hostname locally without resolving it."""
+    if not host.isascii() or len(host) > 253:
+        return False
+    labels = host.split(".")
+    if len(labels) < 2 or not re.fullmatch(r"[a-z]{2,63}|xn--[a-z0-9-]+", labels[-1]):
+        return False
+    if not all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+        for label in labels
+    ):
+        return False
+
+    blocked = {"localhost", "local", "internal", "home.arpa", "doi.org"}
+    blocked.update(
+        domain.lower().rstrip(".")
+        for domain in current_app.config.get("RDM_RELATED_REDIRECT_BLOCKED_DOMAINS", [])
+        if domain
+    )
+    site = urlsplit(current_app.config.get("SITE_UI_URL") or "").hostname
+    if site:
+        blocked.add(site.rstrip("."))
+    return not any(host == domain or host.endswith("." + domain) for domain in blocked)
 
 
 def destination(record):
@@ -19,12 +45,13 @@ def destination(record):
     ):
         return
     try:
-        host = urlsplit(url).netloc.lower()
+        authority = urlsplit(url).netloc
+        if not authority.isascii():
+            return
+        host = authority.lower()
     except ValueError:
         return
-    if not host or host not in current_app.config.get("RDM_RELATED_REDIRECT_HOSTS", []):
-        return
-    if host == urlsplit(current_app.config.get("SITE_UI_URL") or "").hostname:
+    if not allowed_domain(host):
         return
     for item in record.get("metadata", {}).get("related_identifiers", []):
         if item.get("scheme") == "url" and item.get("identifier") == url:

@@ -65,14 +65,21 @@ This feature runs on the server hosting the record. It does not change
 doi.org registration or records on other installations, including zenodo.org.
 Keep the DOI pointed at the canonical record URL.
 
-1. Configure `RDM_RELATED_REDIRECT_HOSTS` with exact trusted hostnames
-   (for example `["repository.ruangkarya.id"]`). The default empty list disables redirects.
-   Only approve sites you trust to handle redirects safely.
-2. Deploy the updated application and initialize the search mapping with
-   `invenio rdm-records custom-fields init -f zenodo:redirect_url`.
-3. In the upload or edit form, add a URL under **Related works**. Copy the
-   same HTTPS URL into **Record redirect → Related work URL** and publish.
-   Clear the redirect field and republish to disable it.
+### For publishers
+
+1. In the upload or edit form, add the HTTPS URL of the work on your
+   repository under **Related works**.
+2. Copy that exact URL into **Record redirect → Related work URL** and
+   publish. The hostname in the URL sets the domain for this record.
+   For example, the URL below selects `repository.ruangkarya.id`.
+3. To change the domain, update both URLs and republish. To disable the
+   redirect, clear the redirect field and republish.
+
+Anyone with permission to edit and publish the record can select the
+destination. No administrator approval or DNS verification is required.
+The setting applies only to the record. It does not register an exclusive
+domain or establish ownership. Use a fully qualified hostname in ASCII
+or Punycode without credentials or a port.
 
 For the REST API, merge this fragment into the normal draft payload for
 `POST /api/records` or `PUT /api/records/{id}/draft`. Preserve the other
@@ -101,3 +108,19 @@ and template rendering. Record lookup and permission checks still run.
 Requests with query parameters keep the normal record view. Use
 `/records/{id}?view=1` to inspect the landing page or read JSON via
 `/api/records/{id}`. Redirects skip landing page view statistics.
+
+### For operators
+
+After deployment, initialize the search mapping with
+`invenio rdm-records custom-fields init -f zenodo:redirect_url`.
+
+The destination is supplied by the depositor. Matching a related work
+does not prove that the site is trustworthy. A depositor could direct
+visitors to a misleading site. The application does not resolve the host,
+inspect its content, or check subsequent redirects.
+
+Set `RDM_RELATED_REDIRECT_BLOCKED_DOMAINS` to a list of domains to block
+them and their subdomains on both new and existing records. For example,
+`["example.org"]` also blocks `books.example.org`. The list defaults to
+empty. Local hostnames, IP literals, the configured site domain and
+doi.org are excluded independently of this list.
